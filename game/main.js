@@ -1212,7 +1212,7 @@
   digestBtn.addEventListener('click', () => { toggleDigest(); digestBtn.blur(); });
   menuEl.insertBefore(digestBtn, menuEl.firstChild);
   const digestEl = $('digest'), digestBody = $('digest-body'), deputyRuns = $('deputy-runs');
-  let digestData = null, digestEditing = null, auditShown = false, auditText = '', digestTab = 'digest', timerList = [];
+  let digestData = null, digestEditing = null, auditShown = false, auditText = '', digestTab = 'digest', timerList = [], toolData = { grants: [], catalog: [], roles: [] };
   function showDeputy(d) {
     deputyRuns.textContent = `Marshall: ${d.runsToday}/${d.runCap} runs today${d.busy ? ' · working…' : ''} · next digest ${d.nextDigest}`;
     const n = d.waiting;
@@ -1226,6 +1226,7 @@
     try {
       digestData = await (await fetch(HELPER + '/deputy/digest')).json();
       timerList = (await (await fetch(HELPER + '/deputy/timers')).json()).timers || [];
+      toolData = await (await fetch(HELPER + '/deputy/tools')).json();
     }
     catch { digestBody.innerHTML = ''; digestBody.append(el('div', 'empty', "The village helper isn't running.")); return; }
     renderDigest();
@@ -1250,7 +1251,11 @@
       return li;
     }
     const acts = el('div', 'acts');
-    if (i.lane === 'C') {
+    if (i.grantable) {
+      const ok = el('button', 'btn small', 'Grant'); ok.style.background = '#4f7a2c'; ok.title = 'Turn this tool on for Marshall, only as described, until the date shown in the Tools tab'; ok.onclick = () => decideItem(i.ref, 'approve');
+      acts.append(ok);
+    } else if (i.lane === 'C') {
+      if (i.notGrantable) li.insertBefore(el('div', 'warn', `Can't be granted from here: ${i.notGrantable}.`), li.lastChild.nextSibling);
       const done = el('button', 'btn small', 'Done (I did it)'); done.onclick = () => decideItem(i.ref, 'done');
       acts.append(done);
     } else {
@@ -1281,6 +1286,36 @@
     for (const i of [every, what]) i.addEventListener('keydown', (e) => e.stopPropagation());
     digestBody.append(form);
   }
+  // tools Marshall has been granted (read-only, one role, until a date). Grant one yourself or revoke one.
+  function renderTools() {
+    digestBody.append(el('h3', '', 'Tools Marshall can use. All of them only read; whatever they bring back is treated as untrusted. Each works only while its role is loaded, until its date.'));
+    if (!toolData.grants.length) digestBody.append(el('div', 'empty', 'No tools: Marshall only thinks and writes. He asks here (in your digest) when a job needs one.'));
+    for (const g of toolData.grants) {
+      const row = el('div', 'timer');
+      row.append(el('span', 'when', `${g.label} · until ${g.expires.slice(0, 10)}`), el('span', 'by', g.role === 'deputy' ? 'for Marshall' : `for ${g.role}`),
+        el('span', 'text', `${g.what}${g.hosts.length ? ` Sites: ${g.hosts.join(', ')}.` : ''}`));
+      const x = el('button', 'btn small', 'Revoke'); x.onclick = () => toolChange({ revoke: g.id }); row.append(x);
+      digestBody.append(row);
+    }
+    const form = el('form', 'add');
+    const tool = document.createElement('select'); for (const c of toolData.catalog) { const o = el('option', '', c.label); o.value = c.key; tool.append(o); }
+    const role = document.createElement('select'); for (const r of toolData.roles) { const o = el('option', '', r === 'deputy' ? 'for Marshall' : `for ${r}`); o.value = r; role.append(o); }
+    const days = el('input', 'every'); days.type = 'number'; days.min = 1; days.max = 30; days.value = 7; days.style.width = '4em'; days.title = 'Days';
+    const hosts = el('input', 'text'); hosts.placeholder = 'sites (web pages only), like usrodeo.org';
+    const go = el('button', 'btn small', 'Grant'); go.type = 'submit';
+    form.append(tool, role, days, el('span', '', 'days'), hosts, go);
+    form.onsubmit = (e) => { e.preventDefault(); toolChange({ grant: { tool: tool.value, for: role.value, days: days.value, hosts: hosts.value } }); };
+    for (const i of [days, hosts, tool, role]) i.addEventListener('keydown', (e) => e.stopPropagation());
+    digestBody.append(form);
+  }
+  async function toolChange(body) {
+    try {
+      const r = await fetch(HELPER + '/deputy/tools', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || 'Something went wrong.');
+    } catch (err) { alert(err instanceof TypeError ? "The village helper isn't running." : err.message); }
+    loadDigest();
+  }
   async function timerChange(body) {
     try {
       const r = await fetch(HELPER + '/deputy/timers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -1294,11 +1329,12 @@
     const d = digestData;
     if (!d) return;
     const tabs = el('div', 'tabs');
-    for (const [k, label] of [['digest', 'Digest'], ['timers', `Timers (${timerList.length})`]]) {
+    for (const [k, label] of [['digest', 'Digest'], ['timers', `Timers (${timerList.length})`], ['tools', `Tools (${toolData.grants.length})`]]) {
       const b = el('button', `btn small${digestTab === k ? ' on' : ''}`, label); b.onclick = () => { digestTab = k; renderDigest(); }; tabs.append(b);
     }
     digestBody.append(tabs);
     if (digestTab === 'timers') { renderTimers(); return; }
+    if (digestTab === 'tools') { renderTools(); return; }
     const latest = d.digests[0];
     const handled = el('div', 'handled');
     handled.append(document.createTextNode(`Handled for you: ${latest ? latest.handled : 0}${d.status.handledSince ? ` (+${d.status.handledSince} since)` : ''} · `));
@@ -1340,7 +1376,7 @@
   }
   $('digest-close').addEventListener('click', closeDigest);
   $('digest-now').addEventListener('click', async () => { try { await fetch(HELPER + '/deputy/digest-now', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); } catch { /* */ } loadDigest(); });
-  setInterval(() => { if (!digestEl.classList.contains('hidden') && !digestEditing && !(digestEl.contains(document.activeElement) && document.activeElement.tagName === 'INPUT')) loadDigest(); }, 5000);
+  setInterval(() => { if (!digestEl.classList.contains('hidden') && !digestEditing && !(digestEl.contains(document.activeElement) && /^(INPUT|SELECT)$/.test(document.activeElement.tagName))) loadDigest(); }, 5000);
   function renderDay() {
     workBtn.textContent = state.workTime ? (huddleState === 'running' ? 'Work Hours: On · huddle…' : 'Work Hours: On') : 'Work Hours: Off';
     workBtn.style.background = state.workTime ? '#7e4f2c' : '#4f7a2c';

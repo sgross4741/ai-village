@@ -53,6 +53,24 @@ No subagents: Marshall has no web access, so there's no research sweep a subagen
 
 **Why the "defer" hook isn't used:** Claude Code has it (`permissionDecision: "defer"` ends a `-p` run with the tool call saved; `--resume` continues it). But it needs Marshall to call a tool (he has none, and adding one would be a new tool), works only when a turn makes a single tool call (so one approval per run, no batched digest), and freezes the conversation until you answer (so Marshall would block on you). The helper does the same thing without those limits: the run ends, the request is saved with its run, it goes to your digest, and your answer comes back as an inbox event that continues the day's conversation.
 
+## Asking for tools (`tools.js`)
+
+Marshall starts every run with no tools. When a job truly needs one, he asks in your digest (`open_new_tool_or_permission`, Lane C: only you approve) and you press **Grant** or **Reject**. You can also grant or revoke in the Digest panel's **Tools** tab.
+
+| Tool | What it allows |
+|---|---|
+| web_search | search the web (results only) |
+| web_fetch | read web pages, only on the sites you approve |
+| calendar_read | read your primary calendar |
+| gmail_read | search and read your email (for example, did a coach reply) |
+| drive_read | search and read your Google Drive files |
+| notion_read | search and read your Notion pages |
+
+- **Read only.** Nothing that sends, writes, posts or spends is ever a tool; those stay requests to you (Lanes B and C). Each connector's write tools stay denied by name even when its read tools are granted.
+- **Narrow:** one tool, for one role (or Marshall himself), for 1 to 30 days (default 7). A role's tools work only on days that role is loaded.
+- **Untrusted:** whatever a tool brings back is treated like an outsider's email: after a run that used a tool, everything Marshall requests needs your approval.
+- **Anything else** (another connector, a write permission) he can still ask for, without a tool name; it shows with **Done** and **Reject**, since it would need building.
+
 ## Urgent path
 
 A Lane C item Marshall marks `URGENT: yes` reaches you at once (its own one-item digest and a Mac notification), at most **2 a day**; the rest wait for the next digest. Never for anything based on content someone else wrote.

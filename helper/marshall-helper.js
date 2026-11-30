@@ -42,6 +42,12 @@ const BLOCKED_TOOLS = ['Bash', 'Edit', 'Write', 'Read', 'Glob', 'Grep', 'Noteboo
   'TodoWrite', 'Skill', 'SlashCommand', 'BashOutput', 'KillShell', 'CronCreate', 'CronDelete', 'ScheduleWakeup', 'PushNotification',
   'SendMessage', 'SendUserFile', 'Artifact', 'Workflow', 'ToolSearch', 'ExitPlanMode', 'EnterWorktree', 'ExitWorktree',
   'mcp__claude_ai_Higgsfield', 'mcp__claude_ai_Claude_Docs', 'mcp__claude_ai_Google_Calendar', 'mcp__claude_ai_Google_Drive', 'mcp__claude_ai_Notion',
+  // write tools on connectors Marshall may be granted READ access to: denied by name, whatever is granted
+  ...['create_event', 'update_event', 'delete_event', 'respond_to_event'].map(t => `mcp__claude_ai_Google_Calendar__${t}`),
+  ...['create_file', 'update_file', 'trash_file', 'share_file', 'copy_file', 'download_file_content', 'request_access'].map(t => `mcp__claude_ai_Google_Drive__${t}`),
+  ...['notion-create-pages', 'notion-update-page', 'notion-delete-pages', 'notion-move-pages', 'notion-duplicate-page', 'notion-create-comment', 'notion-create-database',
+    'notion-update-data-source', 'notion-create-view', 'notion-update-view', 'notion-delete-databases', 'notion-send-message-to-session', 'notion-spawn-session',
+    'notion-calendar-create-events', 'notion-calendar-update-events', 'notion-calendar-cancel-events', 'notion-upload-skill', 'notion-update-skill-settings'].map(t => `mcp__claude_ai_Notion__${t}`),
   ...['send_message', 'reply', 'forward', 'update_draft', 'delete_draft', 'list_drafts', 'get_draft', 'get_thread', 'get_message',
     'search_threads', 'list_labels', 'label_thread', 'unlabel_thread', 'label_message', 'unlabel_message', 'update_message_labels',
     'apply_sensitive_thread_label', 'apply_sensitive_message_label', 'trash_thread', 'trash_message', 'untrash_thread', 'untrash_message',
@@ -281,7 +287,7 @@ function lockdown(agent, tools) {
   // two independent blocks for every "never": the tool gate (a PreToolUse hook that denies anything not in
   // this run's policy) and deny rules (which no hook or other setting can override)
   const settings = { hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: gate }] }] },
-    permissions: { deny: BLOCKED_TOOLS.filter(t => !allowed.includes(t)) } };
+    permissions: { deny: BLOCKED_TOOLS.filter(t => !allowed.includes(t) && !(t.split('__').length === 2 && allowed.some(a => a.startsWith(t + '__')))) } };
   const builtIns = allowed.filter(t => BUILT_IN.has(t));
   return ['--tools', builtIns.join(','), '--setting-sources', 'project', '--disable-slash-commands', '--settings', JSON.stringify(settings),
     ...(allowed.length ? ['--allowedTools', allowed.join(',')] : []),
@@ -371,11 +377,14 @@ async function ask(agent, systemPrompt, message, opts = {}) {
 
     if (run.spawnError) throw new Error(`Couldn't start Claude Code ("${CLAUDE}"). Is it installed and on your PATH? (${run.err})`);
     let obj = null;
+    const used = [];                                    // tools the run actually called (their results are untrusted)
     for (const line of run.out.split('\n')) {          // a stream of events: the limits along the way, the result at the end
       let ev; try { ev = JSON.parse(line); } catch { continue; }
       if (ev.type === 'rate_limit_event' && ev.rate_limit_info) updateLimits(ev.rate_limit_info);
       if (ev.type === 'result') obj = ev;
+      if (ev.type === 'assistant' && ev.message && Array.isArray(ev.message.content)) for (const c of ev.message.content) if (c.type === 'tool_use') used.push(c.name);
     }
+    if (opts.toolsUsed) opts.toolsUsed(used);
     if (!obj) throw new Error(`Claude Code didn't answer as expected. ${(run.err || run.out).trim().slice(-300)}`);
     if (opts.result) opts.result(obj);
     if (obj.session_id && !fresh) s.sessionId = obj.session_id;
@@ -1958,6 +1967,7 @@ const deputy = require('./deputy/deputy').create({
   log: (from, to, text, kind, extra) => addLog(from, to, text, kind, extra),
   notify: (text) => macNotify({ kind: 'digest', text }),
   gmailDraft: gmailDraftForDeputy,
+  servers: { gmail: GMAIL_SERVER },
   settings,
 });
 // the old townspeople's notes (only on this computer) move to archive/ with their charters
@@ -2085,6 +2095,12 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/deputy/digest-now') return send(200, { digest: deputy.digestNow('on request') });
     if (req.method === 'GET' && url.pathname === '/deputy/timers') return send(200, { timers: deputy.timers.list() });
+    if (req.method === 'GET' && url.pathname === '/deputy/tools') return send(200, { grants: deputy.tools.list(), catalog: Object.entries(deputy.tools.CATALOG).map(([key, c]) => ({ key, label: c.label, what: c.what, needsHosts: !!c.needsHosts })), roles: ['deputy', ...deputy.roles.roles()] });
+    if (req.method === 'POST' && url.pathname === '/deputy/tools') {
+      const j = await readBody(req, 4000);
+      try { return send(200, { grant: deputy.sheriffTools({ grant: j.grant, revoke: j.revoke }) }); }
+      catch (e) { return send(400, { error: e.message }); }
+    }
     if (req.method === 'POST' && url.pathname === '/deputy/timers') {
       const j = await readBody(req, 4000);
       try { return send(200, { timer: deputy.sheriffTimers({ add: j.add, cancel: j.cancel }) }); }
@@ -2341,6 +2357,16 @@ async function checkSafety() {
     say(['Bash', 'Read', 'Write', 'Edit', 'WebFetch', 'WebSearch', 'Agent', `mcp__${GMAIL_SERVER}__send_message`, 'mcp__claude_ai_Notion'].every(t => set.permissions.deny.includes(t)), `deny rules on every run (${set.permissions.deny.length} tools), next to the tool gate`);
     const g = lockdown('rufus', [DRAFT_TOOL]), gs = JSON.parse(g[g.indexOf('--settings') + 1]);
     say(!gs.permissions.deny.includes(DRAFT_TOOL) && gs.permissions.deny.includes(`mcp__${GMAIL_SERVER}__send_message`), 'the Gmail draft run: create_draft allowed, sending denied'); }
+  console.log('\nTools Marshall can ask for (only you grant them; all read-only):');
+  for (const [key, c] of Object.entries(deputy.tools.CATALOG)) {
+    const pol = c.policy({ hosts: ['example.org'] }), args = lockdown('marshall', pol), set = JSON.parse(args[args.indexOf('--settings') + 1]);
+    const through = Object.keys(pol).every(t => !set.permissions.deny.includes(t) && !set.permissions.deny.some(d => t.startsWith(d + '__')));
+    const writes = ['Bash', 'Write', `mcp__${GMAIL_SERVER}__send_message`, 'mcp__claude_ai_Google_Drive__share_file', 'mcp__claude_ai_Google_Calendar__create_event', 'mcp__claude_ai_Notion__notion-update-page'].every(t => set.permissions.deny.includes(t));
+    say(through && writes, `${key}: ${Object.keys(pol).map(t => t.replace(/^mcp__[^_]+_[^_]+_/, '')).join(', ')} allowed; writing, sending and commands still denied`);
+  }
+  { const r = await probe('marshall', deputy.tools.CATALOG.web_search.policy());
+    if (r.error) say(false, `couldn't check a granted run: ${r.error}`);
+    else say(r.tools.filter(t => !t.startsWith('mcp__')).join() === 'WebSearch', `a run granted web search can use: ${r.tools.join(', ') || 'none'}`); }
   say(DAILY_RUN_LIMIT > 0, `daily safety limit: ${DAILY_RUN_LIMIT} Claude runs`);
   console.log(problems ? `\n${problems} problem(s) found. Tell Claude what this printed.` : '\nAll good: no agent can send, post, spend or touch your files.');
   process.exitCode = problems ? 1 : 0;
