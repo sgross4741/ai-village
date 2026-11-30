@@ -141,6 +141,16 @@
   #digest-body textarea { width: 100%; min-height: 140px; margin-top: 5px; font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; color: #2e1d14; background: #f1e6c8; border: 2px solid #7e4f2c; box-sizing: border-box; }
   #digest-body .empty { color: #c9b496; font-size: 12px; padding: 8px 0; }
   #digest-body .audit { font-size: 11px; color: #c9b496; white-space: pre-wrap; max-height: 220px; overflow-y: auto; border: 1px solid #5a3620; padding: 4px 6px; margin-top: 4px; }
+  #digest-body .timer { display: flex; gap: 6px; align-items: baseline; font-size: 12px; padding: 4px 0; border-bottom: 1px dashed #5a3620; }
+  #digest-body .timer .when { color: #e8b84a; white-space: nowrap; }
+  #digest-body .timer .text { flex: 1; color: #f1e6c8; }
+  #digest-body .timer .by { color: #8c765e; white-space: nowrap; }
+  #digest-body form.add { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; font-size: 12px; }
+  #digest-body form.add input { font: inherit; color: #2e1d14; background: #f1e6c8; border: 1px solid #7e4f2c; padding: 2px 4px; }
+  #digest-body form.add input.every { width: 9em; }
+  #digest-body form.add input.text { flex: 1 1 14em; }
+  #digest-body .tabs { display: flex; gap: 6px; padding: 6px 0 2px; }
+  #digest-body .tabs .on { background: #b0602c; }
   #limits .deputy { color: #c9b496; font-size: 10px; margin-top: 3px; border-top: 1px solid #5a3620; padding-top: 3px; }
   /* the General Store: everything made in the Workshop */
   #store { top: 56px; left: 50%; transform: translateX(-50%); width: min(860px, calc(100vw - 32px)); height: min(560px, calc(100vh - 150px)); display: flex; flex-direction: column; padding: 0; z-index: 16; }

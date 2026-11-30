@@ -2077,6 +2077,12 @@ const server = http.createServer(async (req, res) => {
       catch (e) { return send(400, { error: e.message }); }
     }
     if (req.method === 'POST' && url.pathname === '/deputy/digest-now') return send(200, { digest: deputy.digestNow('on request') });
+    if (req.method === 'GET' && url.pathname === '/deputy/timers') return send(200, { timers: deputy.timers.list() });
+    if (req.method === 'POST' && url.pathname === '/deputy/timers') {
+      const j = await readBody(req, 4000);
+      try { return send(200, { timer: deputy.sheriffTimers({ add: j.add, cancel: j.cancel }) }); }
+      catch (e) { return send(400, { error: e.message }); }
+    }
     return send(404, { error: 'Not found.' });
   }
   if (req.method === 'GET' && url.pathname === '/orders') return send(200, { orders: readJSON(ORDERS_FILE, []) });

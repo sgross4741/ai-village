@@ -16,6 +16,7 @@ const crypto = require('crypto');
 const { table, appendOnly } = require('./store');
 const { laneFor, marshallMayApprove } = require('./lanes');
 const memoryLib = require('./memory');
+const timersLib = require('./timers');
 
 const TZ = 'America/New_York';
 const DIGEST_SLOTS = [{ at: '07:00' }, { at: '12:30', onlyIfWaiting: true }, { at: '20:00' }];
@@ -28,6 +29,7 @@ const MAX_PER_DIGEST = 7;
 const DEFAULTS = { runsPerDay: 30, itemsPerDay: 15 };
 const DECISION_DELAY = Number(process.env.DEPUTY_DECISION_DELAY_MS) || 60e3;   // a few taps in a row go into one run
 const TICK = Number(process.env.DEPUTY_TICK_MS) || 60e3;
+const TIMER_POLL = Number(process.env.DEPUTY_TIMER_POLL_MS) || 5 * 60e3;   // the scheduler looks every 5 minutes
 
 // the date and time in New York, whatever the computer's clock zone
 function nyNow(d = new Date()) {
@@ -58,6 +60,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
   // ---------- audit: timestamp, event, role, action, lane, decided by, decision, rule, reason ----------
   const record = (e) => audit.add({ time: new Date().toISOString(), event: e.event || null, role: e.role || 'deputy', action: e.action, lane: e.lane || null,
     decided_by: e.by, decision: e.decision, rule: e.rule || null, reason: e.reason ? oneLine(e.reason, 300) : null, ref: e.ref || null });
+  const timers = timersLib.create({ home, addEvent: (...x) => addEvent(...x), record, clock });
 
   // ---------- the inbox ----------
   // write the event and answer at once; the worker picks it up. A repeated key is the same event.
@@ -169,6 +172,8 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
     const lines = [`Run ${runId} · ${now.weekday} ${now.date} ${now.time} (${TZ}). Runs used today: ${runsToday()} of ${caps().runsPerDay}.`];
     if (notes.length) lines.push(`Notes from the helper about your last answer:\n${notes.map(n => `- ${n}`).join('\n')}`);
     lines.push(waiting.length ? `Waiting on the Sheriff (don't ask again): ${waiting.map(a => `${a.id} ${a.type} "${a.title}"`).join('; ')}` : 'Nothing is waiting on the Sheriff.');
+    const open = timers.list();
+    lines.push(open.length ? `Your open follow-ups and the Sheriff's schedules (don't set the same one twice):\n${open.slice(0, 15).map(x => `- ${x.id} ${x.kind === 'schedule' ? x.label : x.atText}: ${oneLine(x.text, 120)}`).join('\n')}` : 'No follow-ups or schedules are set.');
     lines.push(`Memory files you can READ: ${mem.list().join(', ') || '(none yet)'}`);
     lines.push('New events, oldest first:');
     for (const e of batch) {
@@ -222,6 +227,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
       if (problem) { record({ ...base, by: 'helper', decision: 'rejected', rule: 'malformed request', reason: problem }); helperNote(`Your ${a.type || 'ACTION'} was not done: ${problem}`); continue; }
       const key = hash(a.type, a.fields.target || '', a.fields.to || '', a.fields.subject || '', a.body);
       if (isDuplicate(key)) { record({ ...base, by: 'helper', decision: 'ignored duplicate', rule: 'same request seen in the last 3 days', reason: title(a) }); continue; }
+      a.derived = derived;
       if (marshallMayApprove(lane)) {
         try {
           const result = doLaneA(a);
@@ -244,11 +250,14 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
   // the minimum each request needs
   function check(a) {
     if (!a.type) return 'no action type';
-    const needsBody = !['rerun_research'].includes(a.type);
+    const needsBody = !['rerun_research', 'cancel_follow_up'].includes(a.type);
     if (needsBody && !a.body) return 'it had no BODY';
     if (a.type === 'update_own_notes' && !mem.resolve(a.fields.target, 'write')) return `"${a.fields.target || '(no TARGET)'}" isn't a memory file you can write (notes/<name>.md, progress/<name>.md, index.md or reported.md; instructions.md needs the Sheriff: use charter_or_skill_change)`;
     if (a.type === 'gmail_draft' && a.fields.to && !/^[^\s@<>]+@[^\s@<>]+\.[a-z]{2,}$/i.test(a.fields.to)) return `"${a.fields.to}" isn't an email address`;
     if (a.body.length > 20000) return 'the BODY is too long (20,000 characters at most)';
+    if (a.type === 'set_follow_up' && !timersLib.parseWhen(a.fields.when, clock())) return `WHEN "${a.fields.when || ''}" isn't a time the helper understands (try "in 3 days", "tomorrow 9am", "Monday 9:00" or "2026-12-04 15:30")`;
+    if (a.type === 'cancel_follow_up' && !/^f\d+$/.test(a.fields.target || '')) return 'TARGET must be a follow-up id like f12';
+    if (a.type === 'set_schedule' && !timersLib.parseEvery(a.fields.every)) return `EVERY "${a.fields.every || ''}" isn't a schedule the helper understands (try "Sunday 18:00", "weekdays 8am" or "day 7:30")`;
     return '';
   }
   const title = (a) => oneLine(a.fields.subject || a.fields.target || a.body.split('\n')[0] || a.type, 80);
@@ -275,6 +284,8 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
       case 'save_workshop_note': { const f = path.join(dir, 'workshop-notes.md'); fs.appendFileSync(f, `\n## ${when}: ${title(a)}\n${a.body.trim()}\n`); return path.relative(home, f); }
       case 'save_research_summary': return save('research', a.fields.target || a.fields.subject || title(a), a.body);
       case 'save_internal_draft': return save('drafts', a.fields.target || a.fields.subject || title(a), a.body);
+      case 'set_follow_up': { const f = timers.addFollowUp({ when: a.fields.when, text: a.body, by: 'Marshall', derived: !!a.derived }); return `follow-up ${f.id} for ${f.when}`; }
+      case 'cancel_follow_up': { const f = timers.cancel(a.fields.target, 'Marshall'); return `cancelled ${f.id}`; }
       case 'rerun_research': {
         const d = ny().date, s = state.read();
         if ((s.reruns || {})[d] >= 2) throw new Error('at most 2 research reruns a day');
@@ -332,6 +343,10 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
         if (/^instructions\.md$/i.test(a.fields.target || '')) return `Updated memory/${mem.write('instructions.md', body, a.fields.mode === 'replace' ? 'replace' : 'append', { allowInstructions: true })}.`;
         return `Saved as a proposal in ${save('charter-change')} (role skills come in Phase 3).`;
       }
+      case 'set_schedule': { const x = timers.addSchedule({ every: a.fields.every, text: body, by: 'Marshall, approved by the Sheriff', derived: !!a.derived }); return `Schedule ${x.id}: ${x.label}. Each time it uses one of Marshall's runs.`; }
+      // a Lane A request raised to Lane B (it came from untrusted content): once approved, do it as usual
+      case 'set_follow_up': case 'cancel_follow_up': case 'update_own_notes': case 'save_workshop_note': case 'save_research_summary': case 'save_internal_draft': case 'rerun_research':
+        return doLaneA({ ...a, body });
       default: throw new Error(`no handler for ${a.type}`);
     }
   }
@@ -402,9 +417,18 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
   }
   function start() {
     mem.ensure();
+    timers.seed();
     recover();
+    timers.poll();
     tick();
     timer = setInterval(tick, TICK); timer.unref();
+    setInterval(() => { try { timers.poll(); } catch (e) { log('Village helper', 'Marshall', `The timer check failed: ${e.message}`, 'problem'); } }, TIMER_POLL).unref();
+  }
+  // the Sheriff's own changes to timers (from the page): he needs no approval
+  function sheriffTimers({ add, cancel }) {
+    if (cancel) { const x = timers.cancel(String(cancel), 'Sheriff'); record({ action: 'cancel_timer', by: 'Sheriff', decision: 'cancelled', rule: 'the Sheriff decides', reason: `${x.id}: ${x.text}` }); return x; }
+    if (add) { const x = timers.addSchedule({ every: add.every, text: add.text, by: 'Sheriff' }); record({ action: 'set_schedule', lane: 'B', by: 'Sheriff', decision: 'set', rule: 'the Sheriff decides', reason: `${x.label}: ${x.text}` }); return x; }
+    throw new Error('Nothing to do.');
   }
 
   // ---------- what the page shows ----------
@@ -414,7 +438,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
     return { runsToday: s.runs[now.date] || 0, runCap: c.runsPerDay, itemsToday: s.items[now.date] || 0, itemCap: c.itemsPerDay, busy,
       inbox: ev.filter(e => e.status === 'new' || e.status === 'claimed').length, failed: ev.filter(e => e.status === 'failed').length,
       waiting: acts.filter(a => a.status === 'waiting').length, memory: { size: m.size, max: m.max }, handledSince: s.handledSince || 0,
-      nextDigest: (DIGEST_SLOTS.find(x => x.at > now.time) || DIGEST_SLOTS[0]).at, time: now };
+      nextDigest: (DIGEST_SLOTS.find(x => x.at > now.time) || DIGEST_SLOTS[0]).at, time: now, timers: timers.list().length };
   }
   function digestView(limit = 3) {
     const acts = actions.read().list;
@@ -425,7 +449,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
     return { digests: list, waiting, status: status() };
   }
 
-  return { addEvent, kick, start, recover, decide, digestNow, tick, status, digestView, audit: (n) => audit.tail(n), mem, parse, _tables: { events, actions, outbox, digests, state } };
+  return { addEvent, kick, start, recover, decide, digestNow, tick, status, digestView, audit: (n) => audit.tail(n), mem, parse, timers, sheriffTimers, _tables: { events, actions, outbox, digests, state } };
 }
 
 module.exports = { create, nyNow, DIGEST_SLOTS, TZ };

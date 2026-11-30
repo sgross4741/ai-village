@@ -7,8 +7,10 @@
 // Anything not in this table fails closed to C.
 
 const LANES = {
-  A: ['save_workshop_note', 'update_own_notes', 'save_research_summary', 'save_internal_draft', 'rerun_research'],
-  B: ['gmail_draft', 'proposal_draft', 'offer_idea', 'drive_draft_document', 'calendar_event_proposal', 'charter_or_skill_change'],
+  A: ['save_workshop_note', 'update_own_notes', 'save_research_summary', 'save_internal_draft', 'rerun_research',
+      'set_follow_up', 'cancel_follow_up'],                                   // Phase 2: his own reminders
+  B: ['gmail_draft', 'proposal_draft', 'offer_idea', 'drive_draft_document', 'calendar_event_proposal', 'charter_or_skill_change',
+      'set_schedule'],                                                       // Phase 2: a recurring schedule uses runs every time
   C: ['send_anything_external', 'spend_money_or_credits', 'publish_anything', 'open_new_tool_or_permission', 'change_price',
       'sign_or_commit', 'touch_client_data', 'delete_anything', 'change_helper_or_gate_rules'],
 };

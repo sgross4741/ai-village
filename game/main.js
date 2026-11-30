@@ -1212,7 +1212,7 @@
   digestBtn.addEventListener('click', () => { toggleDigest(); digestBtn.blur(); });
   menuEl.insertBefore(digestBtn, menuEl.firstChild);
   const digestEl = $('digest'), digestBody = $('digest-body'), deputyRuns = $('deputy-runs');
-  let digestData = null, digestEditing = null, auditShown = false, auditText = '';
+  let digestData = null, digestEditing = null, auditShown = false, auditText = '', digestTab = 'digest', timerList = [];
   function showDeputy(d) {
     deputyRuns.textContent = `Marshall: ${d.runsToday}/${d.runCap} runs today${d.busy ? ' · working…' : ''} · next digest ${d.nextDigest}`;
     const n = d.waiting;
@@ -1223,7 +1223,10 @@
   function openDigest() { digestEl.classList.remove('hidden'); loadDigest(); }
   function closeDigest() { digestEl.classList.add('hidden'); digestEditing = null; }
   async function loadDigest() {
-    try { digestData = await (await fetch(HELPER + '/deputy/digest')).json(); }
+    try {
+      digestData = await (await fetch(HELPER + '/deputy/digest')).json();
+      timerList = (await (await fetch(HELPER + '/deputy/timers')).json()).timers || [];
+    }
     catch { digestBody.innerHTML = ''; digestBody.append(el('div', 'empty', "The village helper isn't running.")); return; }
     renderDigest();
   }
@@ -1260,10 +1263,42 @@
     acts.append(no, peek); li.append(acts);
     return li;
   }
+  function renderTimers() {
+    digestBody.append(el('h3', '', "Follow-ups Marshall set for himself, and your schedules (New York time). Each one that comes due wakes Marshall for one run."));
+    if (!timerList.length) digestBody.append(el('div', 'empty', 'No timers set.'));
+    for (const t of timerList) {
+      const row = el('div', 'timer');
+      row.append(el('span', 'when', t.kind === 'schedule' ? `${t.label} · next ${t.atText}` : t.atText), el('span', 'text', t.text), el('span', 'by', t.kind === 'schedule' ? `set by ${t.createdBy.split(',')[0]}` : 'follow-up'));
+      const x = el('button', 'btn small', 'Cancel'); x.onclick = () => timerChange({ cancel: t.id }); row.append(x);
+      digestBody.append(row);
+    }
+    const form = el('form', 'add');
+    const every = el('input', 'every'); every.placeholder = 'Sunday 18:00'; every.title = 'When it repeats: "Sunday 18:00", "weekdays 8am", "day 7:30", "Monday, Thursday 9:00"';
+    const what = el('input', 'text'); what.placeholder = 'What Marshall should do each time';
+    const go = el('button', 'btn small', 'Add schedule'); go.type = 'submit';
+    form.append(every, what, go);
+    form.onsubmit = (e) => { e.preventDefault(); timerChange({ add: { every: every.value, text: what.value } }); };
+    for (const i of [every, what]) i.addEventListener('keydown', (e) => e.stopPropagation());
+    digestBody.append(form);
+  }
+  async function timerChange(body) {
+    try {
+      const r = await fetch(HELPER + '/deputy/timers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || 'Something went wrong.');
+    } catch (err) { alert(err instanceof TypeError ? "The village helper isn't running." : err.message); }
+    loadDigest();
+  }
   function renderDigest() {
     digestBody.innerHTML = '';
     const d = digestData;
     if (!d) return;
+    const tabs = el('div', 'tabs');
+    for (const [k, label] of [['digest', 'Digest'], ['timers', `Timers (${timerList.length})`]]) {
+      const b = el('button', `btn small${digestTab === k ? ' on' : ''}`, label); b.onclick = () => { digestTab = k; renderDigest(); }; tabs.append(b);
+    }
+    digestBody.append(tabs);
+    if (digestTab === 'timers') { renderTimers(); return; }
     const latest = d.digests[0];
     const handled = el('div', 'handled');
     handled.append(document.createTextNode(`Handled for you: ${latest ? latest.handled : 0}${d.status.handledSince ? ` (+${d.status.handledSince} since)` : ''} · `));
@@ -1305,7 +1340,7 @@
   }
   $('digest-close').addEventListener('click', closeDigest);
   $('digest-now').addEventListener('click', async () => { try { await fetch(HELPER + '/deputy/digest-now', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); } catch { /* */ } loadDigest(); });
-  setInterval(() => { if (!digestEl.classList.contains('hidden') && !digestEditing) loadDigest(); }, 5000);
+  setInterval(() => { if (!digestEl.classList.contains('hidden') && !digestEditing && !(digestEl.contains(document.activeElement) && document.activeElement.tagName === 'INPUT')) loadDigest(); }, 5000);
   function renderDay() {
     workBtn.textContent = state.workTime ? (huddleState === 'running' ? 'Work Hours: On · huddle…' : 'Work Hours: On') : 'Work Hours: Off';
     workBtn.style.background = state.workTime ? '#7e4f2c' : '#4f7a2c';

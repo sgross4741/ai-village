@@ -17,14 +17,21 @@ Crash-safe: an event is marked done only after its run finishes, so if the helpe
 
 | Lane | Who approves | Action types |
 |---|---|---|
-| **A** | Marshall alone (internal, reversible, free) | save_workshop_note, update_own_notes, save_research_summary, save_internal_draft, rerun_research |
-| **B** | You, one tap in the digest | gmail_draft, proposal_draft, offer_idea, drive_draft_document, calendar_event_proposal, charter_or_skill_change |
+| **A** | Marshall alone (internal, reversible, free) | save_workshop_note, update_own_notes, save_research_summary, save_internal_draft, rerun_research, set_follow_up, cancel_follow_up |
+| **B** | You, one tap in the digest | gmail_draft, proposal_draft, offer_idea, drive_draft_document, calendar_event_proposal, charter_or_skill_change, set_schedule |
 | **C** | Always you; the helper never does these | send_anything_external, spend_money_or_credits, publish_anything, open_new_tool_or_permission, change_price, sign_or_commit, touch_client_data, delete_anything, change_helper_or_gate_rules |
 
 - An unknown type is Lane C. Marshall's own approval only counts in Lane A.
 - Anything based on content someone else wrote (emails, pages, files, coach notes) is raised from Lane A to at least Lane B. That content reaches Marshall only inside the run's message, fenced as `<untrusted_content>`, never in his instructions.
 - What approval does in Lane B: **gmail_draft** saves a draft to your Gmail through a locked-down run whose only tool is `create_draft` (you send it). **proposal_draft, offer_idea** are saved in `marshall-home/deputy/approved/`. **drive_draft_document** and **calendar_event_proposal** are saved there too (Marshall has no Drive or calendar access; you add them). **charter_or_skill_change** updates his standing rules (`memory/instructions.md`).
 - Lane C items show in the digest with **Done (I did it)** and **Reject**.
+
+## Timers (`timers.js`)
+
+- **Follow-ups** are reminders Marshall sets for himself (Lane A), like "Did Coach Miller reply?" in 3 days. When one comes due, he gets it as an inbox event and decides what to do. He can't see your email, so for coaches he asks you in one digest line.
+- **Schedules** repeat. You set them in the Digest panel's **Timers** tab ("Sunday 18:00", "weekdays 8am", "day 7:30", "Monday, Thursday 9:00"), or Marshall proposes one (Lane B: each firing uses a run). The first one is already set: the weekly summary, **Sundays 18:00**. Cancel any timer there too; Marshall can cancel his follow-ups but never your schedules.
+- **The scheduler** looks every 5 minutes. A due timer is marked and becomes an inbox event; it never starts a run itself. A schedule missed while your Mac slept fires once, late, then moves to its next time. The same firing can't be added twice, even after a crash.
+- All times are New York time, including daylight saving changes. Follow-ups: at least 10 minutes and at most 120 days away; at most 40 open follow-ups and 10 schedules.
 
 ## Memory (`helper/marshall-home/memory/`)
 
@@ -40,7 +47,7 @@ Crash-safe: an event is marked done only after its run finishes, so if the helpe
 
 ## Files (`helper/marshall-home/deputy/`)
 
-`events.json` (the inbox), `actions.json` (requests and decisions), `outbox.json`, `digests.json`, `state.json` (counters), `runs.json` (Marshall's last 60 answers, for checking), `audit.jsonl` (append-only: time, event, role, action, lane, decided by, decision, rule, reason). Each table is a JSON file written safely (temp file, flush, rename), so no database or new dependency is needed.
+`events.json` (the inbox), `timers.json` (follow-ups and schedules), `actions.json` (requests and decisions), `outbox.json`, `digests.json`, `state.json` (counters), `runs.json` (Marshall's last 60 answers, for checking), `audit.jsonl` (append-only: time, event, role, action, lane, decided by, decision, rule, reason). Each table is a JSON file written safely (temp file, flush, rename), so no database or new dependency is needed.
 
 ## Tests
 
