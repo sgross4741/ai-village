@@ -141,10 +141,10 @@
   #digest-body textarea { width: 100%; min-height: 140px; margin-top: 5px; font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; color: #2e1d14; background: #f1e6c8; border: 2px solid #7e4f2c; box-sizing: border-box; }
   #digest-body .empty { color: #c9b496; font-size: 12px; padding: 8px 0; }
   #digest-body .audit { font-size: 11px; color: #c9b496; white-space: pre-wrap; max-height: 220px; overflow-y: auto; border: 1px solid #5a3620; padding: 4px 6px; margin-top: 4px; }
-  #digest-body .timer { display: flex; gap: 6px; align-items: baseline; font-size: 12px; padding: 4px 0; border-bottom: 1px dashed #5a3620; }
-  #digest-body .timer .when { color: #e8b84a; white-space: nowrap; }
-  #digest-body .timer .text { flex: 1; color: #f1e6c8; }
-  #digest-body .timer .by { color: #8c765e; white-space: nowrap; }
+  #digest-body .timer { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; font-size: 12px; padding: 6px 0; border-bottom: 1px dashed #5a3620; }
+  #digest-body .timer .when { color: #e8b84a; }
+  #digest-body .timer .by { color: #8c765e; margin-left: auto; }
+  #digest-body .timer .text { flex: 1 1 100%; order: 3; color: #f1e6c8; }
   #digest-body form.add { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; font-size: 12px; }
   #digest-body form.add input { font: inherit; color: #2e1d14; background: #f1e6c8; border: 1px solid #7e4f2c; padding: 2px 4px; }
   #digest-body form.add input.every { width: 9em; }
