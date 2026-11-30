@@ -140,6 +140,8 @@ const shortName = (key) => { const p = allSeats().find(t => t.key === key) || wo
 // Only what Claude Code needs to start and use your login: everything else on this computer (API keys
 // like DEEPSEEK_API_KEY, tokens, passwords) never reaches a run.
 const ENV_KEEP = /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|TMP|TEMP|LANG|LC_[A-Z]+|TERM|TZ|XDG_[A-Z_]+|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|HTTPS?_PROXY|https?_proxy|NO_PROXY|no_proxy|SYSTEMROOT|APPDATA|LOCALAPPDATA|USERPROFILE|CLAUDE_CONFIG_DIR|VILLAGE_LOGIN_ITEM|FAKE_[A-Z0-9_]+)$/;
+// how long a run that needs a connector (the Gmail draft run) waits for connectors before its first turn
+const CONNECTOR_WAIT_ENV = { MCP_TIMEOUT: '30000', CLAUDE_CODE_MCP_STARTUP_WAIT_MS: '30000' };
 // relaxed: for the Gmail draft run only, if claude.ai connectors don't load with the minimal environment,
 // pass everything except keys, tokens, secrets and passwords (still no other billing route)
 function subscriptionEnv(withConnectors, relaxed = false) {
@@ -152,11 +154,11 @@ function subscriptionEnv(withConnectors, relaxed = false) {
   env.ENABLE_TOOL_SEARCH = 'false';   // every allowed tool loads up front (ToolSearch is never allowed, so a hidden tool could never be called)
   return env;
 }
-function runClaude(args, withConnectors, relaxed = false, stopIf = null) {
+function runClaude(args, withConnectors, relaxed = false, stopIf = null, extraEnv = null) {
   return new Promise((resolve) => {
     let out = '', err = '', done = false, child;
     try {
-      child = spawn(CLAUDE, args, { cwd: ROOM, env: subscriptionEnv(withConnectors, relaxed), shell: false, windowsHide: true });
+      child = spawn(CLAUDE, args, { cwd: ROOM, env: { ...subscriptionEnv(withConnectors, relaxed), ...(extraEnv || {}) }, shell: false, windowsHide: true });
     } catch (e) {
       return resolve({ code: -1, out: '', err: String(e && e.message || e), spawnError: true });
     }
@@ -352,6 +354,8 @@ async function ask(agent, systemPrompt, message, opts = {}) {
     const build = () => {
       const args = ['-p', message, '--model', opts.model || (isWorker ? WORKER_MODEL : MODEL), '--output-format', 'stream-json', '--verbose',
         ...lockdown(agent, tools, !!opts.relaxed),
+        // connectors are fetched after start-up: with an (empty) --mcp-config, a -p run waits for still-connecting servers before its first turn
+        ...(opts.waitForConnectors ? ['--mcp-config', '{"mcpServers":{}}'] : []),
         '--permission-mode', 'dontAsk', '--max-turns', tools ? '10' : '2',
         // send the current notes, town facts and approved work with every message (Claude Code otherwise
         // records the first copy of the instructions and keeps reusing it in later messages)
@@ -363,11 +367,11 @@ async function ask(agent, systemPrompt, message, opts = {}) {
     };
     const started = Date.now();
     if (!underDailyLimit()) throw new Error(`The village has used its ${DAILY_RUN_LIMIT} Claude runs for today (a safety limit). Everyone rests until tomorrow.`);
-    let run = await runClaude(build(), usesConnectors(tools), !!opts.relaxed, opts.stopIf);
+    let run = await runClaude(build(), usesConnectors(tools), !!opts.relaxed, opts.stopIf, opts.waitForConnectors ? CONNECTOR_WAIT_ENV : null);
     if (run.code !== 0 && /system-prompt-snapshot/i.test(run.out + run.err) && !noSnapshotFlag) {
       noSnapshotFlag = true;            // an older Claude Code: it doesn't record a first copy either
       console.log('  note: this Claude Code has no --system-prompt-snapshot option (older version); continuing without it.');
-      run = await runClaude(build(), usesConnectors(tools), !!opts.relaxed, opts.stopIf);
+      run = await runClaude(build(), usesConnectors(tools), !!opts.relaxed, opts.stopIf, opts.waitForConnectors ? CONNECTOR_WAIT_ENV : null);
     }
     if (run.code !== 0 && /unknown option|unknown argument/i.test(run.out + run.err)) {
       throw new Error(`Your Claude Code is too old for the village's safety settings, so nothing ran. Update it (run: claude update), then try again. (${(run.err || run.out).trim().slice(0, 160)})`);
@@ -376,10 +380,10 @@ async function ask(agent, systemPrompt, message, opts = {}) {
     if (run.code !== 0 && /advisor/i.test(said) && !noAdvisor) {
       noAdvisor = true;
       console.log('  note: this Claude Code does not take the advisor option here; townspeople will run without it.');
-      run = await runClaude(build(), usesConnectors(tools), !!opts.relaxed, opts.stopIf);
+      run = await runClaude(build(), usesConnectors(tools), !!opts.relaxed, opts.stopIf, opts.waitForConnectors ? CONNECTOR_WAIT_ENV : null);
     }
-    if (run.code !== 0 && /system-prompt/i.test(run.out + run.err) && systemPromptFlag !== 'append') { systemPromptFlag = 'append'; run = await runClaude(build(), usesConnectors(tools), !!opts.relaxed, opts.stopIf); }
-    if (s.sessionId && run.code !== 0 && /session|resume/i.test(run.out + run.err)) { delete s.sessionId; run = await runClaude(build(), usesConnectors(tools), !!opts.relaxed, opts.stopIf); }
+    if (run.code !== 0 && /system-prompt/i.test(run.out + run.err) && systemPromptFlag !== 'append') { systemPromptFlag = 'append'; run = await runClaude(build(), usesConnectors(tools), !!opts.relaxed, opts.stopIf, opts.waitForConnectors ? CONNECTOR_WAIT_ENV : null); }
+    if (s.sessionId && run.code !== 0 && /session|resume/i.test(run.out + run.err)) { delete s.sessionId; run = await runClaude(build(), usesConnectors(tools), !!opts.relaxed, opts.stopIf, opts.waitForConnectors ? CONNECTOR_WAIT_ENV : null); }
     const seconds = ((Date.now() - started) / 1000).toFixed(1);
     countRun();
     checkToolAttempts();
@@ -1973,21 +1977,41 @@ Then answer in exactly these lines:
 DRAFT: saved, or not saved and why
 LINK: the draft's link if the tool gave one, or none`,
       `to: ${to || '(none)'}\nsubject: ${subject || '(none)'}\n\n<email_body>\n${body}\n</email_body>`,
-      { allowTools: [DRAFT_TOOL], fresh: true, relaxed, result: (o) => { obj = o; }, onInit: (ev) => { init = ev; },
+      { allowTools: [DRAFT_TOOL], fresh: true, relaxed, waitForConnectors: true, result: (o) => { obj = o; }, onInit: (ev) => { init = ev; },
         // the connector isn't there: stop before anything reaches Claude, and try the other way
-        stopIf: (ev) => ev.type === 'system' && ev.subtype === 'init' && (init = ev, noConnector = !gmailLoaded(ev)) });
+        // (only when other connectors did load: an empty list can mean they're still connecting)
+        stopIf: (ev) => ev.type === 'system' && ev.subtype === 'init' && (init = ev, noConnector = (ev.mcp_servers || []).length > 0 && !gmailLoaded(ev)) });
     } catch (e) {
       if (!noConnector) return { saved: false, link: '', reason: e.message };
     }
     if (noConnector) { notes.push({ relaxed, servers: (init && init.mcp_servers || []).map(m => `${m.name}${m.status && m.status !== 'connected' ? ` (${m.status})` : ''}`), why: draftDiagnosis(init).trim() }); continue; }
     const denied = (obj && obj.permission_denials || []).map(x => x.tool_name).filter(Boolean);
     const saved = /^\W*saved/i.test(grab(answer, 'DRAFT'));
+    if (!saved && (!init || !gmailLoaded(init)) && /no (gmail |create.?draft )?tool|don't have|do not have|not available/i.test(answer)) { notes.push({ relaxed, servers: (init && init.mcp_servers || []).map(m => m.name), why: '' }); continue; }
     if (saved && relaxed && !remembered) writeJSON(SETTINGS_FILE, { ...settings(), gmailRun: { relaxed: true, since: new Date().toISOString() } });   // next time, go straight there
     return { saved, link: (answer.match(/https:\/\/mail\.google\.com\/\S+/) || [])[0] || '', how: relaxed ? 'loaded with your own Claude Code settings' : 'locked down',
       reason: saved ? '' : tidy(grab(answer, 'DRAFT') || answer || 'no reply', 300) + (denied.length ? ` (blocked tools: ${[...new Set(denied)].join(', ')})` : '') + draftDiagnosis(init) };
   }
   const last = notes[notes.length - 1] || { servers: [], why: '' };
-  return { saved: false, link: '', reason: `The Gmail connector didn't load in Claude Code (tried ${notes.length === 2 ? 'locked down, and with your own Claude Code settings' : 'with your own Claude Code settings'}). Connectors that did load: ${last.servers.join(', ') || 'none'}. ${last.why}` };
+  return { saved: false, link: '', reason: `The Gmail connector didn't load in Claude Code (tried ${notes.length === 2 ? 'locked down, and with your own Claude Code settings' : 'with your own Claude Code settings'}, waiting up to 30 seconds for connectors). Connectors that did load: ${last.servers.join(', ') || 'none'}. What Claude Code's own connector list says: ${await mcpListSummary()}` };
+}
+// Claude Code's own connector list (\`claude mcp list\`: checks connections, uses no allowance), in one line
+function mcpListSummary() {
+  return new Promise((resolve) => {
+    let out = '', done = false, child;
+    const finish = (t) => { if (done) return; done = true; try { child.kill('SIGKILL'); } catch { /* */ } resolve(t); };
+    try { child = spawn(CLAUDE, ['mcp', 'list'], { cwd: ROOM, env: subscriptionEnv(true, true), shell: false, windowsHide: true }); } catch (e) { return resolve(`couldn't run it (${e.message})`); }
+    const timer = setTimeout(() => finish(clip(out.trim().replace(/\s+/g, ' '), 300) || 'no answer within 45 seconds'), 45000);
+    child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
+    child.on('error', (e) => { clearTimeout(timer); finish(`couldn't run it (${e.message})`); });
+    child.on('close', () => {
+      clearTimeout(timer);
+      const lines = out.split('\n').map(l => l.trim()).filter(Boolean);
+      const gmail = lines.filter(l => /gmail/i.test(l));
+      const ai = lines.filter(l => /claude\.ai/i.test(l));
+      finish(gmail.length ? gmail.join(' | ') : ai.length ? `no Gmail; it lists ${ai.length} claude.ai connector(s): ${clip(ai.join(' | '), 200)}` : `no claude.ai connectors at all ("${clip(lines.join(' / '), 160) || 'empty'}"). In Terminal, run "claude", sign in with /login using your claude.ai account (not an API key or setup token), then check /mcp.`);
+    });
+  });
 }
 // why a draft couldn't be saved, from what the run loaded: is the Gmail connector there and connected?
 function draftDiagnosis(init) {
