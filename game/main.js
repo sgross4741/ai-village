@@ -1277,7 +1277,8 @@
     if (i.kind === 'action') what.title = LANE_TIP[i.lane] || '';
     li.append(what);
     if (i.why || i.recommend) li.append(el('div', 'why', [i.why && `Why: ${i.why}`, i.recommend && `Marshall recommends: ${i.recommend}`].filter(Boolean).join(' · ')));
-    if (i.untrusted) li.append(el('div', 'warn', 'Based on content someone else wrote (an email, page or file): check it before you approve.'));
+    if (i.raised && /dreaming/i.test(i.raised)) li.append(el('div', 'warn', 'A tidy-up proposed by nightly dreaming: nothing changes unless you approve.'));
+    else if (i.untrusted) li.append(el('div', 'warn', 'Marshall could do this alone, but it\'s based on content someone else wrote (a web search, email, page or file), so it needs your OK. Check it before you approve.'));
     if (i.kind !== 'action') return li;
     if (i.status && i.status !== 'waiting') { li.append(el('div', 'result', `${{ done: 'Done', rejected: 'Rejected', working: 'Working…', failed: 'Failed' }[i.status] || i.status}${i.result ? ': ' + i.result : ''}`)); return li; }
     if (digestEditing === i.ref) {
@@ -1401,7 +1402,15 @@
     const link = el('a', '', auditShown ? 'hide the log' : 'see the log'); link.onclick = toggleAudit; handled.append(link);
     digestBody.append(handled);
     if (auditShown) digestBody.append(el('div', 'audit', auditText || 'Loading…'));
-    if (!latest && !d.waiting.length) { digestBody.append(el('div', 'empty', `No digest yet. Marshall's digests come at 7:00, 12:30 (only if something's waiting) and 20:00 New York time, and only when something needs you.`)); return; }
+    // everything waiting on you, first: also what hasn't been in a digest yet
+    const fresh = d.waiting.filter(w => w.notYetSent);
+    if (fresh.length) {
+      digestBody.append(el('h3', '', `Waiting for you, not in a digest yet (${fresh.length})`));
+      const ul = document.createElement('ul');
+      for (const i of fresh) ul.append(itemEl(i));
+      digestBody.append(ul);
+    }
+    if (!latest && !d.waiting.length) { digestBody.append(el('div', 'empty', `Nothing needs you. Marshall's digests come at 7:00, 12:30 (only if something's waiting) and 20:00 New York time, and only when something needs you.`)); return; }
     if (latest) {
       digestBody.append(el('h3', '', `${latest.slot === 'on request' ? 'Digest on request' : `${latest.slot} digest`} · ${new Date(latest.time).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}${latest.overflow ? ` · ${latest.overflow} more next time` : ''}`));
       const ul = document.createElement('ul');
@@ -1409,7 +1418,7 @@
       if (!latest.items.length) ul.append(el('li', 'empty', 'Nothing needed you.'));
       digestBody.append(ul);
     }
-    const older = d.waiting.filter(w => !latest || !latest.items.some(i => i.ref === w.ref));
+    const older = d.waiting.filter(w => !w.notYetSent && (!latest || !latest.items.some(i => i.ref === w.ref)));
     if (older.length) {
       digestBody.append(el('h3', '', 'Still waiting from earlier'));
       const ul = document.createElement('ul');
@@ -1435,7 +1444,12 @@
     digestEditing = null; loadDigest();
   }
   $('digest-close').addEventListener('click', closeDigest);
-  $('digest-now').addEventListener('click', async () => { try { await fetch(HELPER + '/deputy/digest-now', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); } catch { /* */ } loadDigest(); });
+  $('digest-now').addEventListener('click', async () => {
+    let j = null;
+    try { j = await (await fetch(HELPER + '/deputy/digest-now', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json(); } catch { alert("The village helper isn't running."); return; }
+    digestTab = 'digest'; await loadDigest();
+    if (!j.digest) { const n = el('div', 'empty', 'Nothing new to gather: everything waiting is already listed here.'); digestBody.insertBefore(n, digestBody.children[2] || null); }
+  });
   setInterval(() => { if (!digestEl.classList.contains('hidden') && !digestEditing && !(digestEl.contains(document.activeElement) && /^(INPUT|SELECT)$/.test(document.activeElement.tagName))) loadDigest(); }, 5000);
   function renderDay() {
     workBtn.textContent = state.workTime ? (huddleState === 'running' ? 'Work Hours: On · huddle…' : 'Work Hours: On') : 'Work Hours: Off';

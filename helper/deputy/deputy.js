@@ -201,7 +201,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
     if (notes.length) state.update(x => { x.helperNotes = []; });
     const lines = [`Run ${runId} · ${now.weekday} ${now.date} ${now.time} (${TZ}). Runs used today: ${runsToday()} of ${caps().runsPerDay}.`];
     if (notes.length) lines.push(`Notes from the helper about your last answer:\n${notes.map(n => `- ${n}`).join('\n')}`);
-    lines.push(waiting.length ? `Waiting on the Sheriff (don't ask again): ${waiting.map(a => `${a.id} ${a.type} "${a.title}"`).join('; ')}` : 'Nothing is waiting on the Sheriff.');
+    lines.push(waiting.length ? `Waiting on the Sheriff in his digest (don't ask again): ${waiting.map(a => `${a.id} ${a.type} "${a.title}" (Lane ${a.lane}: ${a.rule})`).join('; ')}` : 'Nothing is waiting on the Sheriff.');
     const open = timers.list();
     lines.push(open.length ? `Your open follow-ups and the Sheriff's schedules (don't set the same one twice):\n${open.slice(0, 15).map(x => `- ${x.id} ${x.kind === 'schedule' ? x.label : x.atText}: ${oneLine(x.text, 120)}`).join('\n')}` : 'No follow-ups or schedules are set.');
     lines.push(`Memory files you can READ: ${mem.list().join(', ') || '(none yet)'}`);
@@ -433,9 +433,10 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
       ...msgs.map(o => ({ ref: o.id, kind: o.kind, lane: null, importance: o.importance, created: o.created }))]
       .sort((x, y) => x.importance - y.importance || (LANE_RANK[x.lane] ?? 2) - (LANE_RANK[y.lane] ?? 2) || x.created.localeCompare(y.created));
   }
-  function digestNow(slot = 'now', { onlyIfWaiting = false, only = null } = {}) {
+  function digestNow(slot = 'now', { onlyIfWaiting = false, only = null, asked = slot === 'on request' } = {}) {
     const now = ny(), s = state.read();
-    const room = only ? only.length : Math.max(0, caps().itemsPerDay - (s.items[now.date] || 0));
+    // the daily cap limits what reaches the Sheriff unasked; when he asks, he gets what's waiting
+    const room = only ? only.length : asked ? MAX_PER_DIGEST : Math.max(0, caps().itemsPerDay - (s.items[now.date] || 0));
     const all = only ? candidates().filter(c => only.includes(c.ref)) : candidates();
     if (onlyIfWaiting && !all.length) return null;
     const take = all.slice(0, Math.min(MAX_PER_DIGEST, room));
@@ -532,7 +533,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
     const live = (i) => { if (i.kind !== 'action') return i; const a = acts.find(x => x.id === i.ref) || {}; return { ...i, status: a.status, result: a.result, body: a.body, fields: a.fields }; };
     const list = digests.read().list.slice(-limit).reverse().map(d => ({ ...d, items: d.items.map(live) }));
     // still waiting from earlier digests
-    const waiting = acts.filter(a => a.status === 'waiting' && a.shown).map(a => live({ ref: a.id, kind: 'action', lane: a.lane, type: a.type, what: `${a.grant && a.grant.inCatalog ? 'Tool request' : labelOf(a.type)}: ${a.title}`, why: a.why, recommend: a.recommend, untrusted: a.derived, grantable: !!(a.grant && a.grant.inCatalog), notGrantable: a.grant && !a.grant.inCatalog ? a.grant.why : null }));
+    const waiting = acts.filter(a => a.status === 'waiting').map(a => live({ notYetSent: !a.shown, raised: /raised|untrusted|dreaming/i.test(a.rule || '') ? a.rule : null, ref: a.id, kind: 'action', lane: a.lane, type: a.type, what: `${a.grant && a.grant.inCatalog ? 'Tool request' : labelOf(a.type)}: ${a.title}`, why: a.why, recommend: a.recommend, untrusted: a.derived, grantable: !!(a.grant && a.grant.inCatalog), notGrantable: a.grant && !a.grant.inCatalog ? a.grant.why : null }));
     return { digests: list, waiting, status: status() };
   }
 
