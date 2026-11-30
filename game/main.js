@@ -1359,7 +1359,7 @@
         const t = el('button', 'btn small', 'Test'); t.title = 'Save one test draft to your Gmail now (one Claude run)';
         t.onclick = async () => {
           t.disabled = true; t.textContent = 'Testing…';
-          try { const j = await (await fetch(HELPER + '/deputy/gmail-test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json(); alert(j.saved ? 'Saved: look for "Test from Marshall" in your Gmail drafts.' : `Not saved: ${j.reason}`); }
+          try { const j = await (await fetch(HELPER + '/deputy/gmail-test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json(); alert(j.saved ? `Saved: look for "Test from Marshall" in your Gmail drafts.${j.how === 'loaded with your own Claude Code settings' ? ' (Your Gmail connector needed your own Claude Code settings to load; the helper will use them for drafts from now on, still draft-only.)' : ''}` : `Not saved: ${j.reason}`); }
           catch { alert("The village helper isn't running."); }
           t.disabled = false; t.textContent = 'Test';
         };

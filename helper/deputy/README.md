@@ -75,7 +75,7 @@ Marshall starts every run with no tools. When a job truly needs one, he asks in 
 
 **Save approved emails to your Gmail drafts** is a switch in the Tools tab, on **until you revoke it** (set up on 2026-11-30, as you asked), for Marshall in any role. With it on, Marshall prepares an email, you approve it in the digest, and the helper saves it to your Gmail drafts with a run whose only tool is create_draft; you send it. A copy goes to the General Store. **Test** saves one test draft (one Claude run). Revoke it and approved emails only go to the General Store; a revoke sticks across restarts. You can grant it back for Marshall or for one role, for a set time or until you revoke it.
 
-If a draft can't be saved, the digest says why: the Gmail connector isn't loaded in Claude Code, isn't connected (reconnect it in claude.ai > Settings > Connectors), or has no create-draft tool. Every run loads its allowed tools up front (tool search off), so the draft tool can't be hidden from the draft run.
+If your Gmail connector doesn't load in the locked-down draft run, the helper stops that run before anything reaches Claude and tries once more **with your own Claude Code settings and environment** (still no keys or secrets, still create_draft only, sending and commands denied by the gate and the deny rules). If that works, it goes straight there for drafts from then on (`"gmailRun"` in `marshall-home/settings.json`; delete it to go back). If a draft can't be saved, the digest says why: the Gmail connector isn't loaded in Claude Code, isn't connected (reconnect it in claude.ai > Settings > Connectors), or has no create-draft tool. Every run loads its allowed tools up front (tool search off), so the draft tool can't be hidden from the draft run.
 
 ## Urgent path
 
