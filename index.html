@@ -251,7 +251,7 @@
 <div id="help" class="panel">
   You are the <b>Sheriff</b> &nbsp;·&nbsp; <b>Arrows / WASD</b> walk &nbsp;·&nbsp; walk into a door to go in or out<br>
   <b>+ / −</b> or <b>mouse wheel</b> zoom &nbsp;·&nbsp; <b>0</b> Sheriff size &nbsp;·&nbsp; <b>F</b> whole town &nbsp;·&nbsp; <b>H</b> hide this<br>
-  <b>T</b> talk to whoever is next to you &nbsp;·&nbsp; <b>M</b> talk to Marshall &nbsp;·&nbsp; <b>L</b> chat log &nbsp;·&nbsp; <b>N</b> digest &nbsp;·&nbsp; <b>Esc</b> close
+  <b>T</b> talk to whoever is next to you &nbsp;·&nbsp; <b>M</b> talk to Marshall &nbsp;·&nbsp; <b>L</b> chat log &nbsp;·&nbsp; <b>N</b> digest &nbsp;·&nbsp; <b>G</b> General Store &nbsp;·&nbsp; <b>Esc</b> close
 </div>
 <div id="brain" class="panel">Village brains: checking…</div>
 <div id="chat" class="panel side hidden">
@@ -290,10 +290,10 @@
   <div id="question-empty"></div>
 </div>
 <div id="store" class="panel hidden">
-  <header><span class="title">General Store<span class="sub">Everything made in the Workshop (G opens and closes this). Pick one to preview, download or publish it.</span></span><button class="btn small" id="store-library" title="Open the Village Library folder in Finder: reference files for the town">Village Library</button><button class="x" id="store-close" title="Close (Esc)">×</button></header>
+  <header><span class="title">General Store<span class="sub">Everything Marshall made or saved, and his memory (G opens and closes this). Pick one to read, download or save as PDF.</span></span><button class="btn small" id="store-library" style="display:none" title="Open the Village Library folder in Finder: reference files for the town">Village Library</button><button class="x" id="store-close" title="Close (Esc)">×</button></header>
   <div class="store-tools">
     <input id="store-search" placeholder="Search by name, file or maker…" autocomplete="off">
-    <div id="store-filters"><button class="chip" data-kind="review">Ready for approval</button><button class="chip" data-kind="all">All</button><button class="chip" data-kind="website">Websites</button><button class="chip" data-kind="document">Documents</button><button class="chip" data-kind="spreadsheet">Spreadsheets</button><button class="chip" data-kind="other">Other</button></div>
+    <div id="store-filters"><button class="chip" data-kind="review" style="display:none">Ready for approval</button><button class="chip" data-kind="all">All</button><button class="chip" data-kind="website">Websites</button><button class="chip" data-kind="document">Documents</button><button class="chip" data-kind="spreadsheet">Spreadsheets</button><button class="chip" data-kind="other">Other</button><button class="chip" data-kind="memory" title="Marshall's memory files, read-only">Marshall's memory</button></div>
   </div>
   <div class="store-body"><ul id="store-list"></ul><section id="store-detail"></section></div>
 </div>

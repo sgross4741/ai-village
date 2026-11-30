@@ -82,6 +82,12 @@ A Lane C item Marshall marks `URGENT: yes` reaches you at once (its own one-item
 - **The scheduler** looks every 5 minutes. A due timer is marked and becomes an inbox event; it never starts a run itself. A schedule missed while your Mac slept fires once, late, then moves to its next time. The same firing can't be added twice, even after a crash.
 - All times are New York time, including daylight saving changes. Follow-ups: at least 10 minutes and at most 120 days away; at most 40 open follow-ups and 10 schedules.
 
+## The General Store (press G)
+
+Everything Marshall makes or saves is in the village's **General Store**, not a folder: drafts and research summaries (Lane A), approved proposals, offer ideas, documents and calendar proposals (Lane B), weekly summaries, and a copy of every email you approved as a Gmail draft. Each is a readable page with **Read**, **Save as PDF**, **Download** and **Show in Finder**. Nothing in the Store needs review: anything that needed your yes was decided in your digest.
+
+The **Marshall's memory** section shows his memory files (standing rules, index, what you've been told, notes, task progress), read-only. Files he saved in folders before the Store came back are copied in once when the helper starts; the originals stay.
+
 ## The RodeoAI validation tracker (`tracker.js`)
 
 - In RodeoAI, press **Download results** after an analysis (add the coach's rating first if you have one). Put the `rodeoai-…json` files in **`ai-village/rodeoai-results/`** (on your Mac; not saved to GitHub). Another folder: `"deputy": { "resultsDir": "/path" }` in `marshall-home/settings.json`.

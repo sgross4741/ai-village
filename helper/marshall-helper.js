@@ -1962,7 +1962,23 @@ LINK: the draft's link if the tool gave one, or none`,
   return { saved, link: (answer.match(/https:\/\/mail\.google\.com\/\S+/) || [])[0] || '',
     reason: saved ? '' : tidy(grab(answer, 'DRAFT') || answer || 'no reply', 300) + (denied.length ? ` (blocked tools: ${[...new Set(denied)].join(', ')})` : '') };
 }
+// Marshall's work goes to the General Store (press G): a readable page (Save as PDF works) and the plain text.
+// These need no review there: anything that needed the Sheriff was already approved in the digest.
+function storeForDeputy({ title, text, by = 'Marshall', note = '' }) {
+  const id = crypto.randomBytes(5).toString('hex'), dir = path.join(WORKSHOP, id);
+  const base = (String(title).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'file');
+  const esc = (t) => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${base}.md`), String(text).trim() + '\n');
+  fs.writeFileSync(path.join(dir, `${base}.html`), `<!doctype html><meta charset="utf-8"><title>${esc(title)}</title><style>body{font:16px/1.6 Georgia,serif;max-width:44rem;margin:2.5rem auto;padding:0 1rem;color:#222}h1{font-size:1.4rem}pre{white-space:pre-wrap;font:inherit}.meta{color:#777;font-size:.85rem}</style><h1>${esc(title)}</h1><p class="meta">${esc(by)} · ${new Date().toLocaleDateString('en-US', { dateStyle: 'medium' })}${note ? ' · ' + esc(note) : ''}</p><pre>${esc(String(text).trim())}</pre>`);
+  const all = readJSON(WORKSHOP_FILE, []);
+  const item = { id, slug: `${base}-${id.slice(0, 4)}`, task: String(title).slice(0, 120), order: null, agent: 'marshall', doneBy: by, checkedBy: null, files: [`${base}.html`, `${base}.md`],
+    website: false, kind: 'document', created: new Date().toISOString(), published: null, review: { status: 'none' }, version: 1, revisionOf: null, note };
+  all.push(item); writeJSON(WORKSHOP_FILE, all);
+  return item;
+}
 const deputy = require('./deputy/deputy').create({
+  store: storeForDeputy,
   home: HOME, ask,
   log: (from, to, text, kind, extra) => addLog(from, to, text, kind, extra),
   notify: (text) => macNotify({ kind: 'digest', text }),
@@ -1971,6 +1987,23 @@ const deputy = require('./deputy/deputy').create({
   resultsDir: (settings().deputy || {}).resultsDir || path.join(HERE, '..', 'rodeoai-results'),
   settings,
 });
+// files Marshall saved in folders before the General Store came back: copied in once (the originals stay)
+function importDeputyFiles() {
+  const done = new Set(readJSON(path.join(HOME, 'deputy', 'imported.json'), []));
+  let n = 0;
+  for (const sub of ['approved', 'research', 'drafts', 'summaries']) {
+    const dir = path.join(HOME, 'deputy', sub);
+    for (const name of fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.md')).sort() : []) {
+      const rel = `${sub}/${name}`;
+      if (done.has(rel)) continue;
+      const title = name.replace(/\.md$/, '').replace(/^\d{4}-\d{2}-\d{2}-/, '').replace(/-/g, ' ').replace(/^./, c => c.toUpperCase());
+      try { storeForDeputy({ title, text: fs.readFileSync(path.join(dir, name), 'utf8'), note: `saved earlier (${sub})` }); done.add(rel); n++; } catch (e) { console.log(`  note: couldn't add ${rel} to the General Store: ${e.message}`); }
+    }
+  }
+  const ws = path.join(HOME, 'deputy', 'workshop-notes.md');
+  if (fs.existsSync(ws) && !done.has('workshop-notes.md')) { storeForDeputy({ title: 'Workshop notes', text: fs.readFileSync(ws, 'utf8'), note: 'saved earlier' }); done.add('workshop-notes.md'); n++; }
+  if (n) { writeJSON(path.join(HOME, 'deputy', 'imported.json'), [...done]); console.log(`  Added ${n} file(s) Marshall saved earlier to the General Store.`); }
+}
 // the old townspeople's notes (only on this computer) move to archive/ with their charters
 function retireOldNotes() {
   const old = path.join(HERE, '..', 'archive', 'agents');
@@ -2095,6 +2128,14 @@ const server = http.createServer(async (req, res) => {
       catch (e) { return send(400, { error: e.message }); }
     }
     if (req.method === 'POST' && url.pathname === '/deputy/digest-now') return send(200, { digest: deputy.digestNow('on request') });
+    // Marshall's memory files, read-only in the General Store
+    if (req.method === 'GET' && url.pathname === '/deputy/memory') return send(200, { files: deputy.memoryFiles() });
+    if (req.method === 'GET' && url.pathname === '/deputy/memory-file') {
+      const t = deputy.mem.read(String(url.searchParams.get('path') || ''));
+      if (t === null) return send(404, { error: 'No such memory file.' });
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store', 'Content-Security-Policy': "sandbox; frame-ancestors 'none'" });
+      return res.end(t);
+    }
     if (req.method === 'GET' && url.pathname === '/deputy/timers') return send(200, { timers: deputy.timers.list(), dreaming: deputy.status().dreaming });
     if (req.method === 'GET' && url.pathname === '/deputy/tracker') return send(200, { summary: deputy.tracker.summary(), text: deputy.tracker.summaryText({ outreach: deputy.outreachApproved() }), folder: deputy.tracker.folder });
     if (req.method === 'POST' && url.pathname === '/deputy/settings') {
@@ -2394,7 +2435,7 @@ if (process.argv.includes('--check-safety')) {
     console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} is busy. Is the helper already running?` : e.message);
     process.exit(1);
   });
-  if (DEPUTY_MODE) { retireOldNotes(); deputy.start(); }
+  if (DEPUTY_MODE) { retireOldNotes(); try { importDeputyFiles(); } catch (e) { console.log(`  note: ${e.message}`); } deputy.start(); }
   server.listen(PORT, '127.0.0.1', () => {
     console.log(`${new Date().toISOString()} The village helper is running on this computer (127.0.0.1:${PORT}), using ${MODEL} through your Claude subscription.`);
     console.log(`Open the village at http://127.0.0.1:${PORT} . Press M to talk to Marshall, or walk up to anyone and press T. Press Ctrl+C here to stop.`);

@@ -45,7 +45,7 @@ const oneLine = (t, n) => clip(String(t || '').replace(/\s+/g, ' ').trim(), n);
 const hash = (...parts) => crypto.createHash('sha1').update(parts.map(String).join('\u0000')).digest('hex').slice(0, 16);
 const slug = (t) => String(t || 'untitled').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'untitled';
 
-function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clock = () => new Date(), servers, resultsDir = null }) {
+function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clock = () => new Date(), servers, resultsDir = null, store = null }) {
   const ny = () => nyNow(clock());
   const dir = path.join(home, 'deputy');
   const events = table(path.join(dir, 'events.json'), { seq: 0, list: [] });
@@ -67,6 +67,15 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
   const roles = rolesLib.create({ overrideDir: path.join(home, 'skills') });
   const tools = toolsLib.create({ home, roles, clock, servers });
   const tracker = trackerLib.create({ home, folder: resultsDir, startDate: (settings().deputy || {}).validationStart || '2026-11-30', addEvent: (...x) => addEvent(...x), clock });
+  // Marshall's work goes to the General Store (the helper's `store`), or to a folder if there is none (tests)
+  const byOf = (role) => role && role !== 'deputy' ? `Marshall (${role} role)` : 'Marshall';
+  function keep(sub, name, text, role, note) {
+    if (store) { const it = store({ title: name, text, by: byOf(role), note }); return `in the General Store (press G): "${it.task}"`; }
+    const f = path.join(dir, sub, `${ny().date}-${slug(name)}.md`);
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, String(text).trim() + '\n');
+    return `in ${path.relative(home, f)}`;
+  }
   const outreachApproved = () => actions.read().list.filter(a => a.type === 'gmail_draft' && a.status === 'done' && a.decided).length;
   const loadedToday = () => new Set(((state.read().loaded || {})[ny().date]) || []);   // roles loaded in today's conversation
 
@@ -245,9 +254,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
     if (fromSheriff) log('Marshall', 'Sheriff', out.say || (out.nothing ? 'Understood, Sheriff.' : 'On it, Sheriff.'), 'chat', { chat: 'marshall' });
     for (const s of out.sends.slice(0, 3)) addOutbox(s.text, s.importance, 'message', runId);
     if (out.summary) {
-      const f = path.join(dir, 'summaries', `${ny().date}.md`);
-      fs.mkdirSync(path.dirname(f), { recursive: true });
-      fs.writeFileSync(f, `# Weekly summary, ${ny().date}\n\n${out.summary}\n`);
+      keep('summaries', `Weekly summary, ${ny().date}`, out.summary, 'analyst');
       addOutbox(out.summary, 1, 'summary', runId);
     }
     const dreaming = batch.some(e => e.type === 'dream');
@@ -329,12 +336,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
   // Lane A: internal, reversible, free
   function doLaneA(a) {
     const when = ny().date;
-    const save = (sub, name, text) => {
-      const f = path.join(dir, sub, `${slug(name)}.md`);
-      fs.mkdirSync(path.dirname(f), { recursive: true });
-      fs.writeFileSync(f, text.trim() + '\n');
-      return path.relative(home, f);
-    };
+    const save = (sub, name, text) => 'saved ' + keep(sub, name, text, a.fields.role);
     switch (a.type) {
       case 'update_own_notes': return 'memory/' + mem.write(a.fields.target, a.body, a.fields.mode === 'replace' ? 'replace' : 'append');
       case 'save_workshop_note': { const f = path.join(dir, 'workshop-notes.md'); fs.appendFileSync(f, `\n## ${when}: ${title(a)}\n${a.body.trim()}\n`); return path.relative(home, f); }
@@ -387,21 +389,22 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
   }
   // Lane B, once the Sheriff says yes
   async function doLaneB(a, body) {
-    const save = (sub) => { const f = path.join(dir, 'approved', `${new Date().toISOString().slice(0, 10)}-${sub}-${slug(a.title)}.md`); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, body.trim() + '\n'); return path.relative(home, f); };
+    const save = () => keep('approved', a.title, body, a.role, `approved by the Sheriff (${labelOf(a.type).toLowerCase()})`);
     switch (a.type) {
       case 'gmail_draft': {
         const g = await gmailDraft({ to: a.fields.to || '', subject: a.fields.subject || '', body });
         if (!g.saved) throw new Error(g.reason || 'the draft was not saved');
-        return `Saved to your Gmail drafts${g.link ? `: ${g.link}` : ''}. You send it.`;
+        keep('approved', `Email: ${a.title}`, `To: ${a.fields.to || '(none)'}\nSubject: ${a.fields.subject || ''}\n\n${body}`, a.role, 'saved to your Gmail drafts');
+        return `Saved to your Gmail drafts${g.link ? `: ${g.link}` : ''}. You send it. (A copy is in the General Store.)`;
       }
-      case 'proposal_draft': case 'offer_idea': return `Saved in ${save(a.type.replace('_', '-'))}.`;
-      case 'drive_draft_document': return `Saved in ${save('drive-document')}. Marshall has no Drive access, so upload it to Drive yourself if you want it there.`;
-      case 'calendar_event_proposal': return `Saved in ${save('calendar')}. Marshall can't write to your calendar; add it yourself.`;
+      case 'proposal_draft': case 'offer_idea': return `Saved ${save()}.`;
+      case 'drive_draft_document': return `Saved ${save()}. Marshall has no Drive access: download it there and upload it to Drive if you want it in Drive.`;
+      case 'calendar_event_proposal': return `Saved ${save()}. Marshall can't write to your calendar; add it yourself.`;
       case 'charter_or_skill_change': {
         if (/^instructions\.md$/i.test(a.fields.target || '')) return `Updated memory/${mem.write('instructions.md', body, a.fields.mode === 'replace' ? 'replace' : 'append', { allowInstructions: true })}.`;
         const sk = (a.fields.target || '').match(/^skills\/([a-z_]+)(?:\/SKILL)?(?:\.md)?$/i);
         if (sk) return `Updated the ${sk[1]} role's skill (${roles.writeOverride(sk[1].toLowerCase(), body)}). What the role may request stays fixed in the helper.`;
-        return `Saved as a proposal in ${save('charter-change')}.`;
+        return `Saved as a proposal ${save()}.`;
       }
       case 'set_schedule': { const x = timers.addSchedule({ every: a.fields.every, text: body, by: 'Marshall, approved by the Sheriff', derived: !!a.derived }); return `Schedule ${x.id}: ${x.label}. Each time it uses one of Marshall's runs.`; }
       // a Lane A request raised to Lane B (it came from untrusted content): once approved, do it as usual
@@ -534,6 +537,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
   }
 
   return { addEvent, kick, start, recover, decide, digestNow, tick, status, digestView, audit: (n) => audit.tail(n), mem, parse, timers, sheriffTimers, roles, tools, sheriffTools, tracker, outreachApproved,
+    memoryFiles: () => ['instructions.md', 'index.md', 'reported.md', ...mem.list()].map(p => { const f = path.join(mem.dir, p); let st = null; try { st = fs.statSync(f); } catch { /* */ } return st && { path: p, size: st.size, modified: st.mtime.toISOString() }; }).filter(Boolean),
     setDreaming: (on) => { state.update(x => { x.dreaming = !!on; }); record({ action: 'dreaming', by: 'Sheriff', decision: on ? 'turned on' : 'turned off', rule: 'the Sheriff decides' }); return !!on; }, _tables: { events, actions, outbox, digests, state } };
 }
 

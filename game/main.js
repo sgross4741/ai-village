@@ -555,7 +555,8 @@
       return;
     }
     if (e.code === 'KeyT') { e.preventDefault(); talkToNearest(); return; }
-    if (e.code === 'KeyQ' || e.code === 'KeyG') { e.preventDefault(); return; }   // retired with the old town
+    if (e.code === 'KeyQ') { e.preventDefault(); return; }   // retired with the old town
+    if (e.code === 'KeyG') { e.preventDefault(); storeEl.classList.contains('hidden') ? openStore() : closeStore(); return; }
     if (e.code === 'KeyM') { e.preventDefault(); openChat('marshall'); return; }
     if (e.code === 'KeyL') { toggleLog(); return; }
     if (e.key === 'Escape' && !digestEl.classList.contains('hidden')) { closeDigest(); return; }
@@ -999,13 +1000,15 @@
   const storeEl = $('store'), storeList = $('store-list'), storeDetail = $('store-detail'), storeSearch = $('store-search');
   let storeFilter = null, storeSelected = null;
   const reviewOf = (it) => (it.review && it.review.status) || 'waiting';
-  const needsReview = (it) => reviewOf(it) === 'waiting' && !it.supersededBy;
+  const needsReview = () => false;          // reviews happen in the digest now; the old town's review flow is retired
+  let memoryFiles = [], memoryText = {};
+  async function pollMemory() { try { memoryFiles = (await (await fetch(HELPER + '/deputy/memory')).json()).files || []; } catch { memoryFiles = []; } }
   const KIND_LABEL = { website: 'Website', document: 'Document', spreadsheet: 'Spreadsheet', other: 'Files' };
   const kindOf = (it) => it.kind || (it.website ? 'website' : 'other');
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
   async function openStore(id) {
     storeEl.classList.remove('hidden'); state.keys = {};
-    await pollWorkshop();
+    await Promise.all([pollWorkshop(), pollMemory()]);
     storeFilter = null;                                    // open on "Ready for approval" when anything is waiting
     if (id) { storeSelected = id; if (workshopItems[id] && !needsReview(workshopItems[id])) storeFilter = 'all'; }
     renderStore();
@@ -1015,7 +1018,30 @@
   $('store-library').addEventListener('click', () => fetch(HELPER + '/library-reveal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }));
   storeSearch.addEventListener('input', renderStore);
   for (const b of document.querySelectorAll('#store-filters button')) b.addEventListener('click', () => { storeFilter = b.dataset.kind; renderStore(); });
+  function renderMemory() {
+    const q = storeSearch.value.trim().toLowerCase();
+    const files = memoryFiles.filter(f => !q || f.path.includes(q));
+    storeList.innerHTML = '';
+    if (!files.length) storeList.append(el('li', 'empty', 'No memory files yet.'));
+    if (!files.some(f => 'mem:' + f.path === storeSelected)) storeSelected = files.length ? 'mem:' + files[0].path : null;
+    const ABOUT = { 'instructions.md': 'His standing rules and your preferences (changes need your approval)', 'index.md': 'Where things are', 'reported.md': "What you've already been told" };
+    for (const f of files) {
+      const li = el('li', 'mem:' + f.path === storeSelected ? 'on' : '');
+      li.append(el('span', 'kind other', 'Memory'), el('span', 'name', f.path), el('span', 'meta', ABOUT[f.path] || (f.path.startsWith('progress/') ? 'A task: done and remaining' : 'What he has learned')), el('span', 'rev approved', `${Math.max(1, Math.round(f.size / 100) / 10)} KB`));
+      li.addEventListener('click', () => { storeSelected = 'mem:' + f.path; renderStore(); });
+      storeList.append(li);
+    }
+    storeDetail.innerHTML = '';
+    if (!storeSelected) return;
+    const p = storeSelected.slice(4), f = memoryFiles.find(x => x.path === p);
+    storeDetail.append(el('h3', '', p), el('p', 'meta', `Marshall's memory, read-only here · changed ${new Date(f.modified).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}. Ask Marshall to change it; your standing rules change only with your approval.`));
+    const pre = el('pre', 'memtext', memoryText[p] || 'Loading…'); pre.style.cssText = 'white-space:pre-wrap;font-size:12px;line-height:1.5;color:#f1e6c8;background:#2e1d14;border:1px solid #5a3620;padding:8px;max-height:52vh;overflow:auto';
+    storeDetail.append(pre);
+    fetch(`${HELPER}/deputy/memory-file?path=${encodeURIComponent(p)}`).then(r => r.text()).then(t => { memoryText[p] = t; if (storeSelected === 'mem:' + p) pre.textContent = t || '(empty)'; }).catch(() => {});
+  }
   function renderStore() {
+    for (const b of document.querySelectorAll('#store-filters button')) b.classList.toggle('on', b.dataset.kind === storeFilter);
+    if (storeFilter === 'memory') { renderMemory(); return; }
     const waiting = Object.values(workshopItems).filter(needsReview).length;
     if (!storeFilter) storeFilter = waiting ? 'review' : 'all';           // open on what needs you
     for (const b of document.querySelectorAll('#store-filters button')) {
@@ -1027,11 +1053,11 @@
       .filter(it => storeFilter === 'review' ? needsReview(it) : (storeFilter === 'all' || kindOf(it) === storeFilter))
       .filter(it => !q || (it.task + ' ' + it.files.join(' ') + ' ' + it.doneBy).toLowerCase().includes(q));
     storeList.innerHTML = '';
-    if (!items.length) storeList.append(el('li', 'empty', storeFilter === 'review' ? 'Nothing is waiting for your approval.' : Object.keys(workshopItems).length ? 'Nothing matches.' : 'Nothing made yet. Ask for a website, a document or a spreadsheet, and it will be here.'));
+    if (!items.length) storeList.append(el('li', 'empty', storeFilter === 'review' ? 'Nothing is waiting for your approval.' : Object.keys(workshopItems).length ? 'Nothing matches.' : 'Nothing here yet. Marshall\'s drafts, research summaries, weekly summaries and anything you approve land here.'));
     if (!items.some(it => it.id === storeSelected)) storeSelected = items.length ? items[0].id : null;
     for (const it of items) {
       const li = el('li', it.id === storeSelected ? 'on' : '');
-      const rs = it.supersededBy ? 'older version' : { waiting: 'needs your review', approved: 'approved', 'changes requested': 'changes requested' }[reviewOf(it)];
+      const rs = it.supersededBy ? 'older version' : { waiting: 'needs your review', approved: 'approved', 'changes requested': 'changes requested', none: it.note || 'saved' }[reviewOf(it)];
       li.append(el('span', 'kind ' + kindOf(it), KIND_LABEL[kindOf(it)]), el('span', 'name', it.task),
         el('span', 'meta', `${it.doneBy}${it.version > 1 ? ` · version ${it.version}` : ''}`), el('span', 'rev ' + (it.supersededBy ? 'old' : reviewOf(it).replace(' ', '-')), rs + (it.published ? ' · live' : '')));
       li.addEventListener('click', () => { storeSelected = it.id; renderStore(); });
@@ -1046,6 +1072,8 @@
     if (it.supersededBy) {
       rv.append(el('p', '', 'There is a newer version of this.'));
       const go = el('button', 'btn', 'Go to the newer version'); go.addEventListener('click', () => { storeSelected = it.supersededBy; storeFilter = 'all'; renderStore(); }); rv.append(go);
+    } else if (reviewOf(it) === 'waiting' && it.agent !== 'marshall') {
+      rv.append(el('p', '', 'Made by the old town before Marshall took over (not reviewed). Read or download it here.'));
     } else if (reviewOf(it) === 'waiting') {
       rv.append(el('h4', '', 'Ready for your approval'));
       if (it.feedbackAnswered) rv.append(el('p', 'meta', `This version answers your feedback: “${it.feedbackAnswered}”`));
@@ -1069,6 +1097,8 @@
       no.addEventListener('click', () => { fb.style.display = send.style.display = ''; fb.focus(); });
       send.addEventListener('click', () => decide(false));
       row.append(ok, no); rv.append(row, fb, send);
+    } else if (reviewOf(it) === 'none') {
+      rv.append(el('p', '', `Saved by ${it.doneBy}${it.note ? `, ${it.note}` : ''}. Anything that needed your yes was decided in your digest.`));
     } else if (reviewOf(it) === 'approved') {
       rv.append(el('p', '', `Approved ${it.review.time ? new Date(it.review.time).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : ''}.`));
     } else {
@@ -1083,6 +1113,7 @@
     act('Download all', 'Every file, in one .zip', () => { location.href = `${HELPER}/workshop/${it.id}.zip`; });
     if (kindOf(it) === 'website' && (reviewOf(it) === 'approved' || it.published)) for (const b of workshopButtons(it.id).slice(1)) acts.append(b);
     act('Show in Finder', 'Open its folder on your Mac', () => fetch(HELPER + '/workshop-reveal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: it.id }) }));
+    if (reviewOf(it) === 'none') { const pv = acts.querySelector('button'); if (pv) pv.textContent = 'Read'; }
     storeDetail.append(acts);
     storeDetail.append(el('h4', '', 'Files'));
     const ul = el('ul', 'files');
@@ -1211,6 +1242,10 @@
   digestBtn.textContent = 'Digest'; digestBtn.title = 'What Marshall needs from you (shortcut: N)'; digestBtn.style.cssText = btnCss;
   digestBtn.addEventListener('click', () => { toggleDigest(); digestBtn.blur(); });
   menuEl.insertBefore(digestBtn, menuEl.firstChild);
+  const storeBtn = document.createElement('button');
+  storeBtn.textContent = 'General Store'; storeBtn.title = "Everything Marshall made or saved, and his memory (shortcut: G)"; storeBtn.style.cssText = btnCss;
+  storeBtn.addEventListener('click', () => { storeEl.classList.contains('hidden') ? openStore() : closeStore(); storeBtn.blur(); });
+  menuEl.insertBefore(storeBtn, digestBtn.nextSibling);
   const digestEl = $('digest'), digestBody = $('digest-body'), deputyRuns = $('deputy-runs');
   let digestData = null, digestEditing = null, auditShown = false, auditText = '', digestTab = 'digest', timerList = [], toolData = { grants: [], catalog: [], roles: [] }, trackerData = null, dreamingOn = false;
   function showDeputy(d) {
