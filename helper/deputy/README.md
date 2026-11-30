@@ -71,6 +71,12 @@ Marshall starts every run with no tools. When a job truly needs one, he asks in 
 - **Untrusted:** whatever a tool brings back is treated like an outsider's email: after a run that used a tool, everything Marshall requests needs your approval.
 - **Anything else** (another connector, a write permission) he can still ask for, without a tool name; it shows with **Done** and **Reject**, since it would need building.
 
+## Gmail drafts (Digest > Tools)
+
+**Save approved emails to your Gmail drafts** is a switch in the Tools tab, on **until you revoke it** (set up on 2026-11-30, as you asked), for Marshall in any role. With it on, Marshall prepares an email, you approve it in the digest, and the helper saves it to your Gmail drafts with a run whose only tool is create_draft; you send it. A copy goes to the General Store. **Test** saves one test draft (one Claude run). Revoke it and approved emails only go to the General Store; a revoke sticks across restarts. You can grant it back for Marshall or for one role, for a set time or until you revoke it.
+
+If a draft can't be saved, the digest says why: the Gmail connector isn't loaded in Claude Code, isn't connected (reconnect it in claude.ai > Settings > Connectors), or has no create-draft tool. Every run loads its allowed tools up front (tool search off), so the draft tool can't be hidden from the draft run.
+
 ## Urgent path
 
 A Lane C item Marshall marks `URGENT: yes` reaches you at once (its own one-item digest and a Mac notification), at most **2 a day**; the rest wait for the next digest. Never for anything based on content someone else wrote.

@@ -86,7 +86,7 @@ test('only read tools exist; anything else can be asked for but not granted from
   await assert.rejects(v.d.decide(y.id, 'approve'), /can't be granted from here/);
   await v.d.decide(y.id, 'done');
   assert.equal(v.d.tools.list().length, 0);
-  assert.equal(Object.values(v.d.tools.CATALOG).length, 6);
+  assert.equal(Object.values(v.d.tools.CATALOG).length, 7);
 });
 
 test('after a run used a tool, everything Marshall requests needs the Sheriff (tool results are untrusted)', async () => {
@@ -97,4 +97,31 @@ test('after a run used a tool, everything Marshall requests needs the Sheriff (t
   const a = v.actions().find(x => x.type === 'update_own_notes');
   assert.equal(a.lane, 'B'); assert.equal(a.derived, true);
   assert.ok(v.audit().some(x => x.action === 'used_tools' && /WebSearch/.test(x.reason)));
+});
+
+test('Gmail drafts: on by default after start (the Sheriff asked), any role, until revoked; off means nothing goes to Gmail', async () => {
+  const fs2 = require('fs'), os2 = require('os'), path2 = require('path');
+  const home = fs2.mkdtempSync(path2.join(os2.tmpdir(), 'deputyG-'));
+  const saved = [];
+  const msgs = [];
+  const draft = `ACTION gmail_draft\nFROM: e1\nTO: coach@example.com\nSUBJECT: Hi coach\nBODY:\nWould you try RodeoAI?\nEND ACTION`;
+  const d = create({ home, log: () => {}, notify: () => {}, gmailDraft: async (g) => { saved.push(g); return { saved: true, link: '' }; },
+    ask: async (a, s, m) => { msgs.push(m); return /The Sheriff/.test(m) ? 'NOTHING' : draft; } });
+  d.start();
+  const g = d.tools.gmailDrafts();
+  assert.equal(g.length, 1); assert.equal(g[0].role, 'deputy'); assert.equal(g[0].forever, true);
+  d.start();
+  assert.equal(d.tools.gmailDrafts().length, 1, 'set up once, never again (even after a revoke)');
+  d.addEvent('sheriff_message', { text: 'Write to a coach' });
+  await until(() => d._tables.events.read().list.every(e => e.status === 'done'));
+  assert.match(msgs[0], /Gmail drafts: ON \(for you, in any role\)/);
+  const a = d._tables.actions.read().list.find(x => x.type === 'gmail_draft' && x.status === 'waiting');
+  assert.ok(a, 'Marshall can prepare a draft without loading outreach');
+  // the Sheriff switches it off before approving: nothing goes to Gmail
+  d.sheriffTools({ revoke: g[0].id });
+  const r = await d.decide(a.id, 'approve');
+  assert.match(r.result, /switched off[\s\S]*nothing went to Gmail/);
+  assert.equal(saved.length, 0);
+  d.start();
+  assert.equal(d.tools.gmailDrafts().length, 0, 'a revoke sticks across restarts');
 });

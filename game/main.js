@@ -1349,22 +1349,33 @@
   }
   // tools Marshall has been granted (read-only, one role, until a date). Grant one yourself or revoke one.
   function renderTools() {
-    digestBody.append(el('h3', '', 'Tools Marshall can use. All of them only read; whatever they bring back is treated as untrusted. Each works only while its role is loaded, until its date.'));
+    digestBody.append(el('h3', '', 'What Marshall may use, and until when. Saving approved emails to Gmail drafts happens only after you approve each one. Every other tool only reads, and what it brings back is treated as untrusted. A grant for a role works only while that role is loaded.'));
     if (!toolData.grants.length) digestBody.append(el('div', 'empty', 'No tools: Marshall only thinks and writes. He asks here (in your digest) when a job needs one.'));
     for (const g of toolData.grants) {
       const row = el('div', 'timer');
-      row.append(el('span', 'when', `${g.label} · until ${g.expires.slice(0, 10)}`), el('span', 'by', g.role === 'deputy' ? 'for Marshall' : `for ${g.role}`),
+      row.append(el('span', 'when', `${g.label} · ${g.forever ? 'until you revoke it' : `until ${g.expires.slice(0, 10)}`}`), el('span', 'by', g.role === 'deputy' ? 'for Marshall' : `for ${g.role}`),
         el('span', 'text', `${g.what}${g.hosts.length ? ` Sites: ${g.hosts.join(', ')}.` : ''}`));
+      if (g.tool === 'gmail_drafts') {
+        const t = el('button', 'btn small', 'Test'); t.title = 'Save one test draft to your Gmail now (one Claude run)';
+        t.onclick = async () => {
+          t.disabled = true; t.textContent = 'Testing…';
+          try { const j = await (await fetch(HELPER + '/deputy/gmail-test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json(); alert(j.saved ? 'Saved: look for "Test from Marshall" in your Gmail drafts.' : `Not saved: ${j.reason}`); }
+          catch { alert("The village helper isn't running."); }
+          t.disabled = false; t.textContent = 'Test';
+        };
+        row.append(t);
+      }
       const x = el('button', 'btn small', 'Revoke'); x.onclick = () => toolChange({ revoke: g.id }); row.append(x);
       digestBody.append(row);
     }
     const form = el('form', 'add');
     const tool = document.createElement('select'); for (const c of toolData.catalog) { const o = el('option', '', c.label); o.value = c.key; tool.append(o); }
     const role = document.createElement('select'); for (const r of toolData.roles) { const o = el('option', '', r === 'deputy' ? 'for Marshall' : `for ${r}`); o.value = r; role.append(o); }
-    const days = el('input', 'every'); days.type = 'number'; days.min = 1; days.max = 30; days.value = 7; days.style.width = '4em'; days.title = 'Days';
+    const days = document.createElement('select'); days.title = 'For how long';
+    for (const [v, label] of [['1', '1 day'], ['7', '7 days'], ['14', '14 days'], ['30', '30 days'], ['forever', 'until I revoke it']]) { const o = el('option', '', label); o.value = v; if (v === '7') o.selected = true; days.append(o); }
     const hosts = el('input', 'text'); hosts.placeholder = 'sites (web pages only), like usrodeo.org';
     const go = el('button', 'btn small', 'Grant'); go.type = 'submit';
-    form.append(tool, role, days, el('span', '', 'days'), hosts, go);
+    form.append(tool, role, days, hosts, go);
     form.onsubmit = (e) => { e.preventDefault(); toolChange({ grant: { tool: tool.value, for: role.value, days: days.value, hosts: hosts.value } }); };
     for (const i of [days, hosts, tool, role]) i.addEventListener('keydown', (e) => e.stopPropagation());
     digestBody.append(form);

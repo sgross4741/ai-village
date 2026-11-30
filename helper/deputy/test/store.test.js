@@ -18,6 +18,7 @@ test('drafts, summaries and approved work go to the General Store; memory files 
     store: (x) => { stored.push(x); return { task: x.title }; },
     ask: async (a, s, m, o) => /The Sheriff approved/.test(m) ? 'NOTHING' : (/<skill/.test(m) ? action('gmail_draft', { from: 'e1', role: 'outreach', to: 'c@x.co', subject: 'Hello coach' }, 'Hi coach.') + '\n' : 'LOAD outreach') });
   d.mem.ensure();
+  d.sheriffTools({ grant: { tool: 'gmail_drafts', days: 'forever' } });
   d.addEvent('sheriff_message', { text: 'Write to a coach' });
   await until(() => d._tables.events.read().list.every(e => e.status === 'done'));
   const a = d._tables.actions.read().list.find(x => x.type === 'gmail_draft');

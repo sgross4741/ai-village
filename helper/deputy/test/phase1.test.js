@@ -24,6 +24,7 @@ function village({ script, clock, settings } = {}) {
   // Phase 3: requests need their role loaded; these tests are about the inbox and lanes, so load them all
   const { nyNow } = require('../deputy');
   d._tables.state.update(x => { x.loaded = Object.fromEntries([nyNow().date, '2026-12-01'].map(day => [day, d.roles.roles()])); });
+  d.sheriffTools({ grant: { tool: 'gmail_drafts', for: 'outreach', days: 'forever' } });   // the Sheriff's switch in Digest > Tools
   return { d, home, calls, logs, notes, drafts, events: () => d._tables.events.read().list, actions: () => d._tables.actions.read().list, audit: () => d.audit(500) };
 }
 const ROLE_FOR = { gmail_draft: 'outreach', proposal_draft: 'outreach', offer_idea: 'sales' };

@@ -147,6 +147,7 @@ function subscriptionEnv(withConnectors) {
     if (/^ANTHROPIC_/.test(k) || /^CLAUDE_CODE_USE_/.test(k) || /^AWS_BEARER_TOKEN_BEDROCK$/.test(k) || /(KEY|TOKEN|SECRET|PASSWORD)/i.test(k)) delete env[k];
   }
   if (!withConnectors) env.ENABLE_CLAUDEAI_MCP_SERVERS = 'false';   // no claude.ai connectors (Gmail, Higgsfield...) at all
+  env.ENABLE_TOOL_SEARCH = 'false';   // every allowed tool loads up front (ToolSearch is never allowed, so a hidden tool could never be called)
   return env;
 }
 function runClaude(args, withConnectors) {
@@ -382,6 +383,7 @@ async function ask(agent, systemPrompt, message, opts = {}) {
       let ev; try { ev = JSON.parse(line); } catch { continue; }
       if (ev.type === 'rate_limit_event' && ev.rate_limit_info) updateLimits(ev.rate_limit_info);
       if (ev.type === 'result') obj = ev;
+      if (ev.type === 'system' && ev.subtype === 'init' && opts.onInit) opts.onInit(ev);   // what the run actually loaded
       if (ev.type === 'assistant' && ev.message && Array.isArray(ev.message.content)) for (const c of ev.message.content) if (c.type === 'tool_use') used.push(c.name);
     }
     if (opts.toolsUsed) opts.toolsUsed(used);
@@ -1945,7 +1947,7 @@ const busyAgents = new Set();   // one conversation at a time per person
 // A Gmail draft, only after the Sheriff approved it in the digest: one locked-down run whose only
 // tool is create_draft (the tool gate blocks everything else). Marshall never runs with this tool.
 async function gmailDraftForDeputy({ to, subject, body }) {
-  let obj = null;
+  let obj = null, init = null;
   const answer = await ask('rufus', `You save ONE email as a draft in the Sheriff's Gmail, using the create-draft tool exactly once, and do nothing else.
 You can only save a draft. Never send, reply, forward, delete or read any mail; the Sheriff checks the draft and sends it himself.
 - to: exactly the address given, or empty if none is given.
@@ -1956,11 +1958,21 @@ Then answer in exactly these lines:
 DRAFT: saved, or not saved and why
 LINK: the draft's link if the tool gave one, or none`,
   `to: ${to || '(none)'}\nsubject: ${subject || '(none)'}\n\n<email_body>\n${body}\n</email_body>`,
-  { allowTools: [DRAFT_TOOL], fresh: true, result: (o) => { obj = o; } });
+  { allowTools: [DRAFT_TOOL], fresh: true, result: (o) => { obj = o; }, onInit: (ev) => { init = ev; } });
   const denied = (obj && obj.permission_denials || []).map(x => x.tool_name).filter(Boolean);
   const saved = /^\W*saved/i.test(grab(answer, 'DRAFT'));
   return { saved, link: (answer.match(/https:\/\/mail\.google\.com\/\S+/) || [])[0] || '',
-    reason: saved ? '' : tidy(grab(answer, 'DRAFT') || answer || 'no reply', 300) + (denied.length ? ` (blocked tools: ${[...new Set(denied)].join(', ')})` : '') };
+    reason: saved ? '' : tidy(grab(answer, 'DRAFT') || answer || 'no reply', 300) + (denied.length ? ` (blocked tools: ${[...new Set(denied)].join(', ')})` : '') + draftDiagnosis(init) };
+}
+// why a draft couldn't be saved, from what the run loaded: is the Gmail connector there and connected?
+function draftDiagnosis(init) {
+  if (!init) return '';
+  const server = (init.mcp_servers || []).find(m => m.name === GMAIL_SERVER || /gmail/i.test(m.name || ''));
+  const hasTool = (init.tools || []).includes(DRAFT_TOOL);
+  if (!server) return ` Your Gmail connector didn't load in Claude Code. In a terminal run "claude", type /mcp and check "claude.ai Gmail" is there and connected (claude.ai > Settings > Connectors).`;
+  if (server.status && server.status !== 'connected') return ` Your Gmail connector is "${server.status}" in Claude Code: reconnect Gmail in claude.ai > Settings > Connectors, then try again.`;
+  if (!hasTool) return ` The Gmail connector loaded but has no create-draft tool (tools seen: ${(init.tools || []).filter(t => /gmail/i.test(t)).slice(0, 5).join(', ') || 'none'}).`;
+  return '';
 }
 // Marshall's work goes to the General Store (press G): a readable page (Save as PDF works) and the plain text.
 // These need no review there: anything that needed the Sheriff was already approved in the digest.
@@ -2143,6 +2155,14 @@ const server = http.createServer(async (req, res) => {
       const j = await readBody(req, 1000);
       if (typeof j.dreaming !== 'boolean') return send(400, { error: 'Nothing to change.' });
       return send(200, { dreaming: deputy.setDreaming(j.dreaming) });
+    }
+    // one test draft (one Claude run), so the Sheriff can check Gmail drafts work
+    if (req.method === 'POST' && url.pathname === '/deputy/gmail-test') {
+      try {
+        const g = await gmailDraftForDeputy({ to: '', subject: 'Test from Marshall (you can delete this)', body: 'This is a test draft from My AI Village. If you can read it in your Gmail drafts, saving approved emails works.\n\nMarshall' });
+        addLog('Village helper', 'Sheriff', g.saved ? 'Test draft saved to your Gmail drafts.' : `Test draft not saved: ${g.reason}`, g.saved ? 'system' : 'problem');
+        return send(200, g);
+      } catch (e) { return send(200, { saved: false, reason: e.message }); }
     }
     if (req.method === 'GET' && url.pathname === '/deputy/tools') return send(200, { grants: deputy.tools.list(), catalog: Object.entries(deputy.tools.CATALOG).map(([key, c]) => ({ key, label: c.label, what: c.what, needsHosts: !!c.needsHosts })), roles: ['deputy', ...deputy.roles.roles()] });
     if (req.method === 'POST' && url.pathname === '/deputy/tools') {
@@ -2408,6 +2428,7 @@ async function checkSafety() {
     say(!gs.permissions.deny.includes(DRAFT_TOOL) && gs.permissions.deny.includes(`mcp__${GMAIL_SERVER}__send_message`), 'the Gmail draft run: create_draft allowed, sending denied'); }
   console.log('\nTools Marshall can ask for (only you grant them; all read-only):');
   for (const [key, c] of Object.entries(deputy.tools.CATALOG)) {
+    if (c.helperOnly) { say(true, `${key}: not a tool for Marshall; the helper's own draft-only run (create_draft only), after you approve each email`); continue; }
     const pol = c.policy({ hosts: ['example.org'] }), args = lockdown('marshall', pol), set = JSON.parse(args[args.indexOf('--settings') + 1]);
     const through = Object.keys(pol).every(t => !set.permissions.deny.includes(t) && !set.permissions.deny.some(d => t.startsWith(d + '__')));
     const writes = ['Bash', 'Write', `mcp__${GMAIL_SERVER}__send_message`, 'mcp__claude_ai_Google_Drive__share_file', 'mcp__claude_ai_Google_Calendar__create_event', 'mcp__claude_ai_Notion__notion-update-page'].every(t => set.permissions.deny.includes(t));
@@ -2416,6 +2437,7 @@ async function checkSafety() {
   { const r = await probe('marshall', deputy.tools.CATALOG.web_search.policy());
     if (r.error) say(false, `couldn't check a granted run: ${r.error}`);
     else say(r.tools.filter(t => !t.startsWith('mcp__')).join() === 'WebSearch', `a run granted web search can use: ${r.tools.join(', ') || 'none'}`); }
+  say(subscriptionEnv(true).ENABLE_TOOL_SEARCH === 'false', 'every allowed tool loads up front (tool search off), so an approved Gmail draft can always reach create_draft');
   say(DAILY_RUN_LIMIT > 0, `daily safety limit: ${DAILY_RUN_LIMIT} Claude runs`);
   console.log(problems ? `\n${problems} problem(s) found. Tell Claude what this printed.` : '\nAll good: no agent can send, post, spend or touch your files.');
   process.exitCode = problems ? 1 : 0;

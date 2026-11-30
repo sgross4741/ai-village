@@ -18,6 +18,7 @@ function village(script, settings) {
   const d = create({ home, settings: settings || (() => ({})), log: () => {}, notify: (t) => notes.push(t), gmailDraft: async (g) => { drafts.push(g); return { saved: true }; },
     ask: async (a, sys, msg) => { calls.push(msg); systems.push(sys); return script(msg, calls.length); } });
   d.mem.ensure();
+  d.sheriffTools({ grant: { tool: 'gmail_drafts', for: 'outreach', days: 'forever' } });   // Gmail drafts on, for outreach only
   const done = () => d._tables.events.read().list.every(e => e.status === 'done' || e.status === 'failed');
   return { d, home, calls, systems, notes, drafts, done, actions: () => d._tables.actions.read().list.filter(a => a.status !== 'done'), audit: () => d.audit(500) };
 }
@@ -43,14 +44,14 @@ test('LOAD brings the skill into the run; then outreach can queue a Gmail draft'
   assert.ok(v.audit().some(x => x.action === 'load_role' && x.role === 'outreach' && x.decision === 'loaded'));
 });
 
-test('only outreach may prepare Gmail drafts: not Marshall himself, not research', async () => {
+test('with Gmail drafts switched on for outreach only: not Marshall himself, not research', async () => {
   const v = village((m, n) => n === 1 ? 'LOAD research' : draft() + '\n' + action('gmail_draft', { from: 'e1', role: 'research', to: 'x@y.co', subject: 'Other' }, 'Hi'));
   v.d.addEvent('sheriff_message', { text: 'go' });
   await until(v.done);
   assert.equal(v.actions().length, 0);
   const rej = v.audit().filter(x => x.rule === 'role not allowed this action');
   assert.equal(rej.length, 2);
-  assert.match(rej[1].reason, /research role can't request gmail_draft \(roles that can: outreach\)/);
+  assert.match(rej[1].reason, /Gmail drafts are switched on only for outreach/);
 });
 
 test('acting in a role that was never loaded is refused', async () => {

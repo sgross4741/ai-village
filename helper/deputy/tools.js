@@ -12,6 +12,8 @@ const HOST = /^(?=.{4,100}$)([a-z0-9-]+\.)+[a-z]{2,}$/;
 function catalog({ gmail = 'claude_ai_Gmail', calendar = 'claude_ai_Google_Calendar', drive = 'claude_ai_Google_Drive', notion = 'claude_ai_Notion' } = {}) {
   const m = (server, t) => `mcp__${server}__${t}`;
   return {
+    // not a tool Marshall runs: the helper's own draft-only run, after you approve each email in the digest
+    gmail_drafts: { label: 'Save approved emails to your Gmail drafts', what: 'Only after you approve each email in the digest. Drafts only: never sends, reads or deletes mail.', helperOnly: true, policy: () => ({}) },
     web_search: { label: 'Web search', what: 'Search the web (results only; it can\'t open pages).', policy: () => ({ WebSearch: {} }) },
     web_fetch: { label: 'Open web pages', what: 'Read pages, only on the sites you approve.', needsHosts: true, policy: (g) => ({ WebFetch: { hostSuffix: g.hosts } }) },
     calendar_read: { label: 'Read your calendar', what: 'Your primary calendar only; can\'t create or change events.', policy: () => ({ [m(calendar, 'list_events')]: { calendarIdIn: ['primary'] }, [m(calendar, 'get_event')]: { calendarIdIn: ['primary'] }, [m(calendar, 'search_events')]: {} }) },
@@ -32,7 +34,9 @@ function create({ home, roles, clock = () => new Date(), servers }) {
     if (!CAT[tool]) return { inCatalog: false, why: tool ? `"${tool}" isn't in the tool catalog (${Object.keys(CAT).join(', ')}); the Sheriff would need it built` : 'no TOOL line' };
     const role = String(fields.for || fields.role || 'deputy').trim().toLowerCase();
     if (role !== 'deputy' && !roles.roles().includes(role)) return { inCatalog: false, why: `"${role}" isn't a role` };
-    const days = Math.min(MAX_DAYS, Math.max(1, parseInt(fields.days, 10) || 7));
+    // "forever" (until revoked) only when the Sheriff grants it himself; Marshall can ask for at most 30 days
+    const forever = /^(forever|indefinitely|until revoked|0)$/i.test(String(fields.days || '').trim()) && fields.bySheriff;
+    const days = forever ? 0 : Math.min(MAX_DAYS, Math.max(1, parseInt(fields.days, 10) || 7));
     const hosts = String(fields.hosts || '').toLowerCase().split(/[\s,]+/).map(h => h.replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/^\*\./, '')).filter(Boolean);
     if (CAT[tool].needsHosts) {
       if (!hosts.length) return { inCatalog: false, why: 'web_fetch needs HOSTS: the sites to allow, like usrodeo.org, prorodeo.com' };
@@ -40,13 +44,13 @@ function create({ home, roles, clock = () => new Date(), servers }) {
       if (bad) return { inCatalog: false, why: `"${bad}" isn't a site name` };
       if (hosts.length > 10) return { inCatalog: false, why: 'at most 10 sites per request' };
     }
-    return { inCatalog: true, tool, role, days, hosts: CAT[tool].needsHosts ? [...new Set(hosts)] : [] };
+    return { inCatalog: true, tool, role, days, forever: !!forever, hosts: CAT[tool].needsHosts ? [...new Set(hosts)] : [] };
   }
-  const describe = (r) => `${CAT[r.tool].label} for ${r.role === 'deputy' ? 'Marshall' : `the ${r.role} role`}, ${r.days} day${r.days > 1 ? 's' : ''}${r.hosts.length ? ` (sites: ${r.hosts.join(', ')})` : ''}`;
+  const describe = (r) => `${CAT[r.tool].label} for ${r.role === 'deputy' ? 'Marshall' : `the ${r.role} role`}, ${r.forever ? 'until you revoke it' : `${r.days} day${r.days > 1 ? 's' : ''}`}${r.hosts.length ? ` (sites: ${r.hosts.join(', ')})` : ''}`;
 
   function grant(r, by = 'Sheriff', request = null) {
     return grants.update(t => {
-      const g = { id: 'g' + (++t.seq), tool: r.tool, role: r.role, hosts: r.hosts, granted: clock().toISOString(), expires: new Date(clock().getTime() + r.days * DAY).toISOString(), by, request, status: 'active' };
+      const g = { id: 'g' + (++t.seq), tool: r.tool, role: r.role, hosts: r.hosts, granted: clock().toISOString(), expires: r.forever ? '9999-12-31T00:00:00.000Z' : new Date(clock().getTime() + r.days * DAY).toISOString(), forever: !!r.forever, by, request, status: 'active' };
       t.list.push(g);
       return g;
     });
@@ -68,8 +72,12 @@ function create({ home, roles, clock = () => new Date(), servers }) {
     return policy;
   }
   const list = () => active().map(g => ({ ...g, label: CAT[g.tool].label, what: CAT[g.tool].what }));
+  // is saving approved emails to Gmail on, and for which roles? (for Marshall = any role)
+  const gmailDrafts = () => active().filter(g => g.tool === 'gmail_drafts');
+  const draftsAllowed = (role) => gmailDrafts().some(g => g.role === 'deputy' || g.role === role);
+  const everGranted = (tool) => grants.read().list.some(g => g.tool === tool);
   const catalogText = () => Object.entries(CAT).map(([k, c]) => `${k} (${c.label}: ${c.what})`).join('; ');
-  return { parseRequest, describe, grant, revoke, policyFor, list, catalogText, CATALOG: CAT };
+  return { parseRequest, describe, grant, revoke, policyFor, list, catalogText, gmailDrafts, draftsAllowed, everGranted, CATALOG: CAT };
 }
 
 module.exports = { create, catalog };
