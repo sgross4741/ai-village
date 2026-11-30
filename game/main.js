@@ -312,13 +312,20 @@
       sayIn(key, who.name, `*friendly whinny* (${who.name} takes work only from ${who.boss.name}. To give them a job, tell ${who.boss.name.split(' ')[0]}: "give this to your worker".)`);
       return;
     }
+    if (who !== 'marshall') {                  // the townspeople are parked: Marshall takes on their roles when a job needs one
+      sayIn(key, '', `${who.name.split(' ')[0]} is parked for now. Tell Marshall (M): he takes on ${who.area} himself when a job needs it.`, 'note');
+      return;
+    }
     thinkingNow.add(key); showStatus();
+    let queued = false;
     try {
+      const id = 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);   // a resent message counts once
       const r = await fetch(HELPER + '/chat', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent: key, text }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent: key, text, id }),
       });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || 'Something went wrong.');
+      if (j.queued) { queued = true; return; }  // Marshall's answer arrives through the chat log
       sayIn(key, nameOf(who), j.reply);
       if (j.delegated && j.delegated.length) sayIn(key, '', `Handed to ${j.delegated.map(d => d.name).join(', ')}. Marshall will report back here when it's done; follow along in the chat log (L).`, 'note');
       if (j.handedTo) sayIn(key, '', `${who.name.split(' ')[0]} handed it to ${j.handedTo} and will check the work. It's on your to-do list; follow along in the chat log (L).`, 'note');
@@ -334,7 +341,7 @@
         : String(err.message || err), 'problem');
       if (offline) checkBrain();
     } finally {
-      thinkingNow.delete(key);
+      if (!queued) thinkingNow.delete(key);
       showStatus();
     }
   });
@@ -381,6 +388,7 @@
         // reports back (Marshall's, or a townsperson's on a job you gave them in a chat): into that chat too
         if (e.chat && !firstPoll) {
           const key = e.chat, speaker = key === 'marshall' ? 'Marshall' : e.from;
+          if (key === 'marshall' && e.from === 'Marshall') { thinkingNow.delete('marshall'); showStatus(); }
           sayIn(key, speaker, e.text, e.kind === 'problem' ? 'problem' : '');
           if (e.work) sayIn(key, '', e.work, 'work');
           if (e.draftId) sayIn(key, '', e.draftId, 'gmailbtn');
@@ -394,6 +402,7 @@
       // who's busy with a task right now: they walk home and work at their desk
       for (const p of people) p.tasks = j.working && j.working[p.key] ? [j.working[p.key]] : [];
       if (pendingBatches !== j.pending) { pendingBatches = j.pending; showStatus(); }
+      if (j.deputy) showDeputy(j.deputy);
     } catch { /* helper not running */ }
   }
   setInterval(pollLog, 2000);
@@ -546,12 +555,12 @@
       return;
     }
     if (e.code === 'KeyT') { e.preventDefault(); talkToNearest(); return; }
-    if (e.code === 'KeyQ') { e.preventDefault(); toggleQuestions(); return; }
-    if (e.code === 'KeyG') { e.preventDefault(); storeEl.classList.contains('hidden') ? openStore() : closeStore(); return; }
+    if (e.code === 'KeyQ' || e.code === 'KeyG') { e.preventDefault(); return; }   // retired with the old town
     if (e.code === 'KeyM') { e.preventDefault(); openChat('marshall'); return; }
     if (e.code === 'KeyL') { toggleLog(); return; }
+    if (e.key === 'Escape' && !digestEl.classList.contains('hidden')) { closeDigest(); return; }
     if (e.key === 'Escape') { if (!questionsEl.classList.contains('hidden')) closeQuestions(); else if (!storeEl.classList.contains('hidden')) closeStore(); else if (!noticesEl.classList.contains('hidden')) closeNotices(); else if (!todoEl.classList.contains('hidden')) closeTodo(); else closeChat(); return; }
-    if (e.code === 'KeyN') { toggleNotices(); return; }
+    if (e.code === 'KeyN') { toggleDigest(); return; }
     if (KEYMAP[e.code]) { state.keys[KEYMAP[e.code]] = true; e.preventDefault(); return; }
     if (e.key === '+' || e.key === '=') zoomStep(1);
     else if (e.key === '-' || e.key === '_') zoomStep(-1);
@@ -860,7 +869,7 @@
   // Nobody leaves without your yes. Their notes are kept and they write a handover note first.
   const letGoBtn = $('let-go'), letGoRow = $('letgo-row'), letGoHint = $('letgo-hint'), letGoReason = $('letgo-reason'), letGoYes = $('letgo-yes'), letGoNo = $('letgo-no');
   let letGoOpen = false, lettingGo = false;
-  const canLetGo = (q) => q && q !== 'marshall' && !q.isCandidate && !q.leaving && !q.vacant && people.includes(q);
+  const canLetGo = () => false;             // retired with the old town (the townspeople are parked)
   function updateLetGo() {
     const fromMarshall = chatWith === 'marshall' && letGoAsk;
     letGoBtn.classList.toggle('hidden', !canLetGo(chatWith) || letGoOpen);
@@ -1194,6 +1203,109 @@
   questionsBtn.addEventListener('click', () => { toggleQuestions(); questionsBtn.blur(); });
   menuEl.insertBefore(questionsBtn, todoBtn);
   menuEl.insertBefore(workBtn, menuEl.firstChild);           // the main switch: you're online or not
+
+  // ---------- Deputy Marshall (2026-11-30): one always-on agent; the townspeople are parked ----------
+  // The old town's buttons are hidden (their code stays). The Digest is where Marshall brings you things.
+  for (const b of [workBtn, meetBtn, todoBtn, questionsBtn, noticeBtn, meetChatBtn]) b.style.display = 'none';
+  const digestBtn = document.createElement('button');
+  digestBtn.textContent = 'Digest'; digestBtn.title = 'What Marshall needs from you (shortcut: N)'; digestBtn.style.cssText = btnCss;
+  digestBtn.addEventListener('click', () => { toggleDigest(); digestBtn.blur(); });
+  menuEl.insertBefore(digestBtn, menuEl.firstChild);
+  const digestEl = $('digest'), digestBody = $('digest-body'), deputyRuns = $('deputy-runs');
+  let digestData = null, digestEditing = null, auditShown = false, auditText = '';
+  function showDeputy(d) {
+    deputyRuns.textContent = `Marshall: ${d.runsToday}/${d.runCap} runs today${d.busy ? ' · working…' : ''} · next digest ${d.nextDigest}`;
+    const n = d.waiting;
+    digestBtn.textContent = n ? `Digest (${n})` : 'Digest';
+    digestBtn.style.background = n ? '#b0602c' : '#7e4f2c';
+  }
+  function toggleDigest() { digestEl.classList.contains('hidden') ? openDigest() : closeDigest(); }
+  function openDigest() { digestEl.classList.remove('hidden'); loadDigest(); }
+  function closeDigest() { digestEl.classList.add('hidden'); digestEditing = null; }
+  async function loadDigest() {
+    try { digestData = await (await fetch(HELPER + '/deputy/digest')).json(); }
+    catch { digestBody.innerHTML = ''; digestBody.append(el('div', 'empty', "The village helper isn't running.")); return; }
+    renderDigest();
+  }
+  const LANE_TIP = { B: 'Needs your yes', C: 'Only you can do this' };
+  function itemEl(i) {
+    const li = document.createElement('li');
+    const what = el('div', 'what');
+    what.append(el('span', `lane ${i.kind === 'action' ? i.lane : 'info'}`, i.kind === 'action' ? (i.lane === 'C' ? 'You' : 'Approve?') : i.kind === 'problem' ? 'Problem' : 'FYI'), document.createTextNode(i.what));
+    if (i.kind === 'action') what.title = LANE_TIP[i.lane] || '';
+    li.append(what);
+    if (i.why || i.recommend) li.append(el('div', 'why', [i.why && `Why: ${i.why}`, i.recommend && `Marshall recommends: ${i.recommend}`].filter(Boolean).join(' · ')));
+    if (i.untrusted) li.append(el('div', 'warn', 'Based on content someone else wrote (an email, page or file): check it before you approve.'));
+    if (i.kind !== 'action') return li;
+    if (i.status && i.status !== 'waiting') { li.append(el('div', 'result', `${{ done: 'Done', rejected: 'Rejected', working: 'Working…', failed: 'Failed' }[i.status] || i.status}${i.result ? ': ' + i.result : ''}`)); return li; }
+    if (digestEditing === i.ref) {
+      const ta = document.createElement('textarea'); ta.value = i.body || ''; li.append(ta);
+      const acts = el('div', 'acts');
+      const save = el('button', 'btn small', 'Save and approve'); save.onclick = () => decideItem(i.ref, 'edit', ta.value);
+      const cancel = el('button', 'btn small', 'Cancel'); cancel.onclick = () => { digestEditing = null; renderDigest(); };
+      acts.append(save, cancel); li.append(acts); setTimeout(() => ta.focus(), 0);
+      return li;
+    }
+    const acts = el('div', 'acts');
+    if (i.lane === 'C') {
+      const done = el('button', 'btn small', 'Done (I did it)'); done.onclick = () => decideItem(i.ref, 'done');
+      acts.append(done);
+    } else {
+      const ok = el('button', 'btn small', 'Approve'); ok.style.background = '#4f7a2c'; ok.onclick = () => decideItem(i.ref, 'approve');
+      const ed = el('button', 'btn small', 'Edit'); ed.onclick = () => { digestEditing = i.ref; renderDigest(); };
+      acts.append(ok, ed);
+    }
+    const no = el('button', 'btn small', 'Reject'); no.onclick = () => decideItem(i.ref, 'reject');
+    const peek = el('button', 'btn small', 'Show'); peek.onclick = () => { const pre = li.querySelector('.result.body'); if (pre) pre.remove(); else li.append(el('div', 'result body', [i.fields && i.fields.to ? `To: ${i.fields.to}` : '', i.fields && i.fields.subject ? `Subject: ${i.fields.subject}` : '', i.body || ''].filter(Boolean).join('\n'))); };
+    acts.append(no, peek); li.append(acts);
+    return li;
+  }
+  function renderDigest() {
+    digestBody.innerHTML = '';
+    const d = digestData;
+    if (!d) return;
+    const latest = d.digests[0];
+    const handled = el('div', 'handled');
+    handled.append(document.createTextNode(`Handled for you: ${latest ? latest.handled : 0}${d.status.handledSince ? ` (+${d.status.handledSince} since)` : ''} · `));
+    const link = el('a', '', auditShown ? 'hide the log' : 'see the log'); link.onclick = toggleAudit; handled.append(link);
+    digestBody.append(handled);
+    if (auditShown) digestBody.append(el('div', 'audit', auditText || 'Loading…'));
+    if (!latest && !d.waiting.length) { digestBody.append(el('div', 'empty', `No digest yet. Marshall's digests come at 7:00, 12:30 (only if something's waiting) and 20:00 New York time, and only when something needs you.`)); return; }
+    if (latest) {
+      digestBody.append(el('h3', '', `${latest.slot === 'on request' ? 'Digest on request' : `${latest.slot} digest`} · ${new Date(latest.time).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}${latest.overflow ? ` · ${latest.overflow} more next time` : ''}`));
+      const ul = document.createElement('ul');
+      for (const i of latest.items) ul.append(itemEl(i));
+      if (!latest.items.length) ul.append(el('li', 'empty', 'Nothing needed you.'));
+      digestBody.append(ul);
+    }
+    const older = d.waiting.filter(w => !latest || !latest.items.some(i => i.ref === w.ref));
+    if (older.length) {
+      digestBody.append(el('h3', '', 'Still waiting from earlier'));
+      const ul = document.createElement('ul');
+      for (const i of older) ul.append(itemEl(i));
+      digestBody.append(ul);
+    }
+  }
+  async function toggleAudit() {
+    auditShown = !auditShown; renderDigest();
+    if (!auditShown) return;
+    try {
+      const j = await (await fetch(HELPER + '/deputy/audit?limit=60')).json();
+      auditText = j.entries.slice().reverse().map(a => `${new Date(a.time).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} · ${a.action}${a.lane ? ` (Lane ${a.lane})` : ''} · ${a.decided_by}: ${a.decision}${a.reason ? ` · ${a.reason}` : ''}`).join('\n') || 'Nothing yet.';
+    } catch { auditText = "The village helper isn't running."; }
+    renderDigest();
+  }
+  async function decideItem(id, decision, body) {
+    try {
+      const r = await fetch(HELPER + '/deputy/decide', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, decision, body }) });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || 'Something went wrong.');
+    } catch (err) { alert(err instanceof TypeError ? "The village helper isn't running." : err.message); }
+    digestEditing = null; loadDigest();
+  }
+  $('digest-close').addEventListener('click', closeDigest);
+  $('digest-now').addEventListener('click', async () => { try { await fetch(HELPER + '/deputy/digest-now', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); } catch { /* */ } loadDigest(); });
+  setInterval(() => { if (!digestEl.classList.contains('hidden') && !digestEditing) loadDigest(); }, 5000);
   function renderDay() {
     workBtn.textContent = state.workTime ? (huddleState === 'running' ? 'Work Hours: On · huddle…' : 'Work Hours: On') : 'Work Hours: Off';
     workBtn.style.background = state.workTime ? '#7e4f2c' : '#4f7a2c';

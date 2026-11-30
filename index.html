@@ -118,6 +118,30 @@
   #notice-empty { color: #c9b496; font-size: 12px; padding: 8px 10px; }
   #pace-row { padding: 6px 10px; border-bottom: 2px solid #7e4f2c; font-size: 12px; color: #c9b496; line-height: 2; }
   #pace-row input { width: 3.2em; font: inherit; color: #2e1d14; background: #f1e6c8; border: 1px solid #7e4f2c; padding: 1px 3px; }
+  /* Deputy Marshall's digest: what needs the Sheriff, with one-tap decisions */
+  #digest { top: 56px; left: 50%; transform: translateX(-50%); width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 150px); display: flex; flex-direction: column; padding: 0; z-index: 15; }
+  #digest.hidden { display: none; }
+  #digest header { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 2px solid #7e4f2c; }
+  #digest header .title { flex: 1; font-weight: bold; color: #e8b84a; }
+  #digest header .sub { display: block; font-weight: normal; color: #c9b496; font-size: 12px; }
+  #digest-body { overflow-y: auto; padding: 4px 10px 8px; }
+  #digest-body h3 { margin: 10px 0 2px; font-size: 12px; font-weight: normal; color: #c9b496; }
+  #digest-body .handled { padding: 6px 0; color: #a9cd62; }
+  #digest-body .handled a { color: #e8b84a; cursor: pointer; text-decoration: underline; }
+  #digest-body ul { list-style: none; margin: 0; padding: 0; }
+  #digest-body li { padding: 7px 0; border-bottom: 1px dashed #5a3620; }
+  #digest-body .what { color: #f1e6c8; }
+  #digest-body .lane { font-size: 11px; padding: 0 5px; margin-right: 6px; border: 1px solid #a9cd62; color: #a9cd62; }
+  #digest-body .lane.C { border-color: #e8a090; color: #e8a090; }
+  #digest-body .lane.info { border-color: #7e4f2c; color: #e8b84a; }
+  #digest-body .why { font-size: 12px; color: #c9b496; margin-top: 2px; }
+  #digest-body .warn { font-size: 12px; color: #e8a090; margin-top: 2px; }
+  #digest-body .acts { display: flex; gap: 6px; margin-top: 5px; flex-wrap: wrap; }
+  #digest-body .result { font-size: 12px; color: #a9cd62; margin-top: 4px; white-space: pre-wrap; }
+  #digest-body textarea { width: 100%; min-height: 140px; margin-top: 5px; font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; color: #2e1d14; background: #f1e6c8; border: 2px solid #7e4f2c; box-sizing: border-box; }
+  #digest-body .empty { color: #c9b496; font-size: 12px; padding: 8px 0; }
+  #digest-body .audit { font-size: 11px; color: #c9b496; white-space: pre-wrap; max-height: 220px; overflow-y: auto; border: 1px solid #5a3620; padding: 4px 6px; margin-top: 4px; }
+  #limits .deputy { color: #c9b496; font-size: 10px; margin-top: 3px; border-top: 1px solid #5a3620; padding-top: 3px; }
   /* the General Store: everything made in the Workshop */
   #store { top: 56px; left: 50%; transform: translateX(-50%); width: min(860px, calc(100vw - 32px)); height: min(560px, calc(100vh - 150px)); display: flex; flex-direction: column; padding: 0; z-index: 16; }
   #store.hidden { display: none; }
@@ -207,11 +231,16 @@
   <div class="bar"><span class="lab">5-hour</span><span class="track"><span class="fill" id="lim-5h"></span></span><span class="val" id="lim-5h-val">?</span></div>
   <div class="bar"><span class="lab">Weekly</span><span class="track"><span class="fill" id="lim-wk"></span></span><span class="val" id="lim-wk-val">?</span></div>
   <div class="when" id="lim-when">Click to check your limits</div>
+  <div class="deputy" id="deputy-runs" title="Marshall's runs today (each run uses some of your plan's allowance), and when his next digest comes">Marshall: ? runs today</div>
+</div>
+<div id="digest" class="panel hidden">
+  <header><span class="title">Digest<span class="sub">What Marshall needs from you. Approve, edit or reject in one tap.</span></span><button class="btn small" id="digest-now" title="Gather what's waiting into a digest now">Digest now</button><button class="x" id="digest-close" title="Close (Esc)">×</button></header>
+  <div id="digest-body"></div>
 </div>
 <div id="help" class="panel">
   You are the <b>Sheriff</b> &nbsp;·&nbsp; <b>Arrows / WASD</b> walk &nbsp;·&nbsp; walk into a door to go in or out<br>
   <b>+ / −</b> or <b>mouse wheel</b> zoom &nbsp;·&nbsp; <b>0</b> Sheriff size &nbsp;·&nbsp; <b>F</b> whole town &nbsp;·&nbsp; <b>H</b> hide this<br>
-  <b>T</b> talk to whoever is next to you &nbsp;·&nbsp; <b>M</b> talk to Marshall &nbsp;·&nbsp; <b>L</b> chat log &nbsp;·&nbsp; <b>N</b> notices &nbsp;·&nbsp; <b>Q</b> questions &nbsp;·&nbsp; <b>G</b> General Store &nbsp;·&nbsp; <b>Esc</b> close
+  <b>T</b> talk to whoever is next to you &nbsp;·&nbsp; <b>M</b> talk to Marshall &nbsp;·&nbsp; <b>L</b> chat log &nbsp;·&nbsp; <b>N</b> digest &nbsp;·&nbsp; <b>Esc</b> close
 </div>
 <div id="brain" class="panel">Village brains: checking…</div>
 <div id="chat" class="panel side hidden">

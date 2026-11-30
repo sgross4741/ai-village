@@ -15,3 +15,5 @@ library/*
 
 # people the Sheriff let go: their instructions, notes and handover (kept on your computer)
 agents/archive/
+# the old townspeople's notes, moved here by the helper (only on your computer)
+archive/**/NOTES.md

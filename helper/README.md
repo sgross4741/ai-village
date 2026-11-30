@@ -1,5 +1,7 @@
 # The village helper (everyone's brains)
 
+> **Since 2026-11-30: Deputy Marshall.** The village runs one always-on agent, Marshall, with an inbox, memory, lanes and digests: see [deputy/README.md](deputy/README.md). The ten townspeople are parked (charters in `archive/agents/`), and Work Hours, meetings, the to-do list, Questions, hiring and Let go are switched off (their code stays). Agents have no tools; the only outside action is a Gmail draft you approve. Press **N** for your digest and **M** to talk to Marshall. The sections below describe the old town, kept for reference.
+
 Marshall (your Deputy) and the ten townspeople think with **Claude Opus 5.5 through Claude Code, signed in with your Claude Pro subscription**. Townspeople also use Opus 5.5 as their advisor when something is hard. Workers (the horses) think with **Claude Sonnet 5.5** the same way, on your subscription.
 
 - There is no API key and no pay-per-use.
