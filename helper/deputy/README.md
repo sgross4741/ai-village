@@ -77,6 +77,8 @@ Marshall starts every run with no tools. When a job truly needs one, he asks in 
 
 If your Gmail connector doesn't load in the locked-down draft run, the helper stops that run before anything reaches Claude and tries once more **with your own Claude Code settings and environment** (still no keys or secrets, still create_draft only, sending and commands denied by the gate and the deny rules). If that works, it goes straight there for drafts from then on (`"gmailRun"` in `marshall-home/settings.json`; delete it to go back). If a draft can't be saved, the digest says why: the Gmail connector isn't loaded in Claude Code, isn't connected (reconnect it in claude.ai > Settings > Connectors), or has no create-draft tool. Every run loads its allowed tools up front (tool search off), so the draft tool can't be hidden from the draft run.
 
+**What happens on your Mac (since 2026-11-30):** Claude Code there doesn't load claude.ai connectors in background runs at all (the `--check-gmail` steps showed none load, even with none of the village's options), though `/mcp` shows Gmail connected. So an approved email gets an **Open in Gmail** button (in the digest, under "Decided recently"): it opens Gmail with the email filled in, Gmail keeps it in your Drafts, and you send it. No connector, no Claude run. **Test** still tries saving straight to your drafts; if a Claude Code update makes that work, the helper switches back to it by itself (`"gmailRun"` in `marshall-home/settings.json`).
+
 ## Urgent path
 
 A Lane C item Marshall marks `URGENT: yes` reaches you at once (its own one-item digest and a Mac notification), at most **2 a day**; the rest wait for the next digest. Never for anything based on content someone else wrote.

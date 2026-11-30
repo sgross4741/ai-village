@@ -1274,14 +1274,23 @@
     const li = document.createElement('li');
     const what = el('div', 'what');
     if (i.kind === 'summary') { what.append(el('span', 'lane info', 'Weekly summary')); li.append(what, el('div', 'result', i.what)); return li; }
-    what.append(el('span', `lane ${i.kind === 'action' ? i.lane : 'info'}`, i.kind === 'action' ? (i.lane === 'C' ? 'You' : 'Approve?') : i.kind === 'problem' ? 'Problem' : 'FYI'), document.createTextNode(i.what));
+    what.append(el('span', `lane ${i.kind === 'action' ? i.lane : 'info'}`, i.kind === 'action' ? (i.status && i.status !== 'waiting' ? 'Decided' : i.lane === 'C' ? 'You' : 'Approve?') : i.kind === 'problem' ? 'Problem' : 'FYI'), document.createTextNode(i.what));
     if (i.kind === 'action') what.title = LANE_TIP[i.lane] || '';
     li.append(what);
     if (i.why || i.recommend) li.append(el('div', 'why', [i.why && `Why: ${i.why}`, i.recommend && `Marshall recommends: ${i.recommend}`].filter(Boolean).join(' · ')));
     if (i.raised && /dreaming/i.test(i.raised)) li.append(el('div', 'warn', 'A tidy-up proposed by nightly dreaming: nothing changes unless you approve.'));
     else if (i.untrusted) li.append(el('div', 'warn', 'Marshall could do this alone, but it\'s based on content someone else wrote (a web search, email, page or file), so it needs your OK. Check it before you approve.'));
     if (i.kind !== 'action') return li;
-    if (i.status && i.status !== 'waiting') { li.append(el('div', 'result', `${{ done: 'Done', rejected: 'Rejected', working: 'Working…', failed: 'Failed' }[i.status] || i.status}${i.result ? ': ' + i.result : ''}`)); return li; }
+    if (i.status && i.status !== 'waiting') {
+      li.append(el('div', 'result', `${{ done: 'Done', rejected: 'Rejected', working: 'Working…', failed: 'Failed' }[i.status] || i.status}${i.result ? ': ' + i.result : ''}`));
+      if (i.compose) {           // a filled-in Gmail compose window: Gmail keeps it in your Drafts until you send it
+        const acts = el('div', 'acts'), g = el('button', 'btn small', 'Open in Gmail'); g.style.background = '#4f7a2c';
+        g.title = 'Opens Gmail with this email filled in. Gmail saves it to your Drafts; you send it.';
+        g.onclick = () => window.open(i.compose, '_blank', 'noopener');
+        acts.append(g); li.append(acts);
+      }
+      return li;
+    }
     if (digestEditing === i.ref) {
       const ta = document.createElement('textarea'); ta.value = i.body || ''; li.append(ta);
       const acts = el('div', 'acts');
@@ -1359,7 +1368,7 @@
         const t = el('button', 'btn small', 'Test'); t.title = 'Save one test draft to your Gmail now (one Claude run)';
         t.onclick = async () => {
           t.disabled = true; t.textContent = 'Testing…';
-          try { const j = await (await fetch(HELPER + '/deputy/gmail-test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json(); alert(j.saved ? `Saved: look for "Test from Marshall" in your Gmail drafts.${j.how === 'loaded with your own Claude Code settings' ? ' (Your Gmail connector needed your own Claude Code settings to load; the helper will use them for drafts from now on, still draft-only.)' : ''}` : `Not saved: ${j.reason}`); }
+          try { const j = await (await fetch(HELPER + '/deputy/gmail-test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json(); alert(!j.saved && j.compose ? `Saving straight into your Gmail drafts still doesn't work from the background (Claude Code doesn't load your Gmail connector there). Approved emails will get an "Open in Gmail" button instead: it opens the email filled in, and Gmail keeps it in your Drafts. Details: ${j.reason}` : j.saved ? `Saved: look for "Test from Marshall" in your Gmail drafts.${j.how === 'loaded with your own Claude Code settings' ? ' (Your Gmail connector needed your own Claude Code settings to load; the helper will use them for drafts from now on, still draft-only.)' : ''}` : `Not saved: ${j.reason}`); }
           catch { alert("The village helper isn't running."); }
           t.disabled = false; t.textContent = 'Test';
         };
@@ -1422,7 +1431,7 @@
       for (const i of fresh) ul.append(itemEl(i));
       digestBody.append(ul);
     }
-    if (!latest && !d.waiting.length) { digestBody.append(el('div', 'empty', `Nothing needs you. Marshall's digests come at 7:00, 12:30 (only if something's waiting) and 20:00 New York time, and only when something needs you.`)); return; }
+    if (!latest && !d.waiting.length && !(d.recent || []).length) { digestBody.append(el('div', 'empty', `Nothing needs you. Marshall's digests come at 7:00, 12:30 (only if something's waiting) and 20:00 New York time, and only when something needs you.`)); return; }
     if (latest) {
       digestBody.append(el('h3', '', `${latest.slot === 'on request' ? 'Digest on request' : `${latest.slot} digest`} · ${new Date(latest.time).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}${latest.overflow ? ` · ${latest.overflow} more next time` : ''}`));
       const ul = document.createElement('ul');
@@ -1431,6 +1440,12 @@
       digestBody.append(ul);
     }
     const older = d.waiting.filter(w => !w.notYetSent && (!latest || !latest.items.some(i => i.ref === w.ref)));
+    if (d.recent && d.recent.length) {
+      digestBody.append(el('h3', '', 'Decided recently'));
+      const ul = document.createElement('ul');
+      for (const i of d.recent) ul.append(itemEl(i));
+      digestBody.append(ul);
+    }
     if (older.length) {
       digestBody.append(el('h3', '', 'Still waiting from earlier'));
       const ul = document.createElement('ul');

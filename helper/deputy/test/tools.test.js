@@ -125,3 +125,22 @@ test('Gmail drafts: on by default after start (the Sheriff asked), any role, unt
   d.start();
   assert.equal(d.tools.gmailDrafts().length, 0, 'a revoke sticks across restarts');
 });
+
+test('when Gmail can\'t be reached from the background, an approved email gets an "Open in Gmail" link instead', async () => {
+  const fs2 = require('fs'), os2 = require('os'), path2 = require('path');
+  const home = fs2.mkdtempSync(path2.join(os2.tmpdir(), 'deputyC-'));
+  const stored = [];
+  const d = create({ home, log: () => {}, notify: () => {}, store: (x) => { stored.push(x); return { task: x.title }; },
+    gmailDraft: async (g) => ({ saved: false, compose: `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(g.to)}`, reason: 'no connector' }),
+    ask: async (a, s, m) => /The Sheriff/.test(m) ? 'NOTHING' : `ACTION gmail_draft\nFROM: e1\nTO: coach@example.com\nSUBJECT: Hi\nBODY:\nTry RodeoAI?\nEND ACTION` });
+  d.start();
+  d.addEvent('sheriff_message', { text: 'Write to a coach' });
+  await until(() => d._tables.events.read().list.every(e => e.status === 'done'));
+  const a = d._tables.actions.read().list.find(x => x.type === 'gmail_draft' && x.status === 'waiting');
+  const r = await d.decide(a.id, 'approve');
+  assert.equal(r.status, 'done');
+  assert.match(r.result, /Open in Gmail/);
+  const v = d.digestView().waiting.concat(d._tables.actions.read().list).find(x => (x.ref || x.id) === a.id);
+  assert.match(d._tables.actions.read().list.find(x => x.id === a.id).compose, /mail\.google\.com\/mail\/\?view=cm.*coach%40example\.com/);
+  assert.equal(stored.length, 1, 'a copy in the General Store');
+});

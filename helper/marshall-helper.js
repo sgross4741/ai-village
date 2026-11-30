@@ -1958,7 +1958,24 @@ const busyAgents = new Set();   // one conversation at a time per person
 // ---------- Deputy Marshall ----------
 // A Gmail draft, only after the Sheriff approved it in the digest: one locked-down run whose only
 // tool is create_draft (the tool gate blocks everything else). Marshall never runs with this tool.
-async function gmailDraftForDeputy({ to, subject, body }) {
+// A Gmail compose window, filled in: opening it creates the draft in your Gmail (no connector, no run)
+function gmailComposeUrl({ to, subject, body }) {
+  const text = String(body || '');
+  const b = text.length > 6000 ? text.slice(0, 6000) + '\n\n[cut here: the full email is in the General Store]' : text;
+  return 'https://mail.google.com/mail/?view=cm&fs=1' + (to ? `&to=${encodeURIComponent(to)}` : '') + `&su=${encodeURIComponent(subject || '')}&body=${encodeURIComponent(b)}`;
+}
+// Claude Code on the Sheriff's Mac doesn't load claude.ai connectors in background runs (checked 2026-11-30:
+// none load even with no village options). So approved emails become a filled-in Gmail compose window;
+// direct saving is tried only by the Test button, and used again if it ever works.
+async function gmailDraftForDeputy({ to, subject, body }, { force = false } = {}) {
+  const compose = gmailComposeUrl({ to, subject, body });
+  if (!force && (settings().gmailRun || {}).mode === 'compose') return { saved: false, compose, reason: 'Gmail drafts open in a compose window (Claude Code doesn\'t load your Gmail connector in background runs).' };
+  const r = await gmailDraftDirect({ to, subject, body });
+  if (r.saved) { if ((settings().gmailRun || {}).mode === 'compose') writeJSON(SETTINGS_FILE, { ...settings(), gmailRun: { ...(settings().gmailRun || {}), mode: 'direct' } }); return r; }
+  if (/didn't load|no tool/i.test(r.reason || '')) writeJSON(SETTINGS_FILE, { ...settings(), gmailRun: { ...(settings().gmailRun || {}), mode: 'compose', since: new Date().toISOString() } });
+  return { ...r, compose };
+}
+async function gmailDraftDirect({ to, subject, body }) {
   const remembered = (settings().gmailRun || {}).relaxed === true;
   const tries = remembered ? [true] : [false, true];
   const notes = [];
@@ -2208,7 +2225,7 @@ const server = http.createServer(async (req, res) => {
     // one test draft (one Claude run), so the Sheriff can check Gmail drafts work
     if (req.method === 'POST' && url.pathname === '/deputy/gmail-test') {
       try {
-        const g = await gmailDraftForDeputy({ to: '', subject: 'Test from Marshall (you can delete this)', body: 'This is a test draft from My AI Village. If you can read it in your Gmail drafts, saving approved emails works.\n\nMarshall' });
+        const g = await gmailDraftForDeputy({ to: '', subject: 'Test from Marshall (you can delete this)', body: 'This is a test draft from My AI Village. If you can read it in your Gmail drafts, saving approved emails works.\n\nMarshall' }, { force: true });
         addLog('Village helper', 'Sheriff', g.saved ? 'Test draft saved to your Gmail drafts.' : `Test draft not saved: ${g.reason}`, g.saved ? 'system' : 'problem');
         return send(200, g);
       } catch (e) { return send(200, { saved: false, reason: e.message }); }

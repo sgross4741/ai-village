@@ -402,7 +402,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
       try { result = await doLaneB(a, finalBody); }
       catch (e) { result = `It didn't work: ${e.message}`; set({ status: 'failed', result }); record({ ...base, by: 'Sheriff', decision: decision === 'edit' ? 'edited and approved' : 'approved', rule: a.rule, reason: result }); toMarshall(a, decision, note, result); return { status: 'failed', result }; }
     }
-    set({ status: decision === 'reject' ? 'rejected' : 'done', result, body: finalBody });
+    set({ status: decision === 'reject' ? 'rejected' : 'done', result, body: finalBody, ...(a._compose ? { compose: a._compose } : {}) });
     record({ ...base, by: 'Sheriff', decision: { approve: 'approved', edit: 'edited and approved', reject: 'rejected', done: 'done by the Sheriff' }[decision], rule: a.rule, reason: [note, result].filter(Boolean).join(' · ') });
     toMarshall(a, decision, note, result);
     return { status: decision === 'reject' ? 'rejected' : 'done', result };
@@ -420,6 +420,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
       case 'gmail_draft': {
         if (!tools.draftsAllowed(a.role)) return `Saving to Gmail is switched off (Digest > Tools), so nothing went to Gmail. The email is ${keep('approved', `Email: ${a.title}`, `To: ${a.fields.to || '(none)'}\nSubject: ${a.fields.subject || ''}\n\n${body}`, a.role, 'approved; Gmail drafts were off')}.`;
         const g = await gmailDraft({ to: a.fields.to || '', subject: a.fields.subject || '', body });
+        if (!g.saved && g.compose) { a._compose = g.compose; keep('approved', `Email: ${a.title}`, `To: ${a.fields.to || '(none)'}\nSubject: ${a.fields.subject || ''}\n\n${body}`, a.role, 'approved; open it in Gmail from the digest'); return `Ready in Gmail: press "Open in Gmail" to open it filled in; Gmail keeps it in your Drafts until you send it. (A copy is in the General Store.)`; }
         if (!g.saved) throw new Error(g.reason || 'the draft was not saved');
         keep('approved', `Email: ${a.title}`, `To: ${a.fields.to || '(none)'}\nSubject: ${a.fields.subject || ''}\n\n${body}`, a.role, 'saved to your Gmail drafts');
         return `Saved to your Gmail drafts${g.link ? `: ${g.link}` : ''}. You send it. (A copy is in the General Store.)`;
@@ -561,11 +562,16 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
   }
   function digestView(limit = 3) {
     const acts = actions.read().list;
-    const live = (i) => { if (i.kind !== 'action') return i; const a = acts.find(x => x.id === i.ref) || {}; return { ...i, status: a.status, result: a.result, body: a.body, fields: a.fields }; };
+    const live = (i) => { if (i.kind !== 'action') return i; const a = acts.find(x => x.id === i.ref) || {}; return { ...i, status: a.status, result: a.result, body: a.body, fields: a.fields, compose: a.compose || null }; };
     const list = digests.read().list.slice(-limit).reverse().map(d => ({ ...d, items: d.items.map(live) }));
     // still waiting from earlier digests
     const waiting = acts.filter(a => a.status === 'waiting').map(a => live({ notYetSent: !a.shown, raised: /raised|untrusted|dreaming/i.test(a.rule || '') ? a.rule : null, ref: a.id, kind: 'action', lane: a.lane, type: a.type, what: `${a.grant && a.grant.inCatalog ? 'Tool request' : labelOf(a.type)}: ${a.title}`, why: a.why, recommend: a.recommend, untrusted: a.derived, grantable: !!(a.grant && a.grant.inCatalog), notGrantable: a.grant && !a.grant.inCatalog ? a.grant.why : null }));
-    return { digests: list, waiting, status: status() };
+    // what you decided in the last day (with results, and Open in Gmail for approved emails)
+    const inLatest = new Set((list[0] ? list[0].items : []).map(i => i.ref));
+    const since = clock().getTime() - 864e5;
+    const recent = acts.filter(a => a.decided && Date.parse(a.decided) > since && a.status !== 'waiting' && !inLatest.has(a.id)).reverse().slice(0, 10)
+      .map(a => live({ ref: a.id, kind: 'action', lane: a.lane, type: a.type, what: `${a.grant && a.grant.inCatalog ? 'Tool request' : labelOf(a.type)}: ${a.title}` }));
+    return { digests: list, waiting, recent, status: status() };
   }
 
   return { addEvent, kick, start, recover, decide, digestNow, tick, status, digestView, audit: (n) => audit.tail(n), mem, parse, timers, sheriffTimers, roles, tools, sheriffTools, tracker, outreachApproved,
