@@ -1249,7 +1249,8 @@
   const digestEl = $('digest'), digestBody = $('digest-body'), deputyRuns = $('deputy-runs');
   let digestData = null, digestEditing = null, auditShown = false, auditText = '', digestTab = 'digest', timerList = [], toolData = { grants: [], catalog: [], roles: [] }, trackerData = null, dreamingOn = false;
   function showDeputy(d) {
-    deputyRuns.textContent = `Marshall: ${d.runsToday}/${d.runCap} runs today${d.busy ? ' · working…' : ''} · next digest ${d.nextDigest}`;
+    const paused = d.pausedUntil ? ` · waiting for your plan's limit to refill (${new Date(d.pausedUntil).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })})` : '';
+    deputyRuns.textContent = `Marshall: ${d.runsToday}${d.runCap ? `/${d.runCap}` : ''} run${d.runsToday === 1 ? '' : 's'} today${d.busy ? ' · working…' : ''}${paused} · next digest ${d.nextDigest}`;
     const n = d.waiting;
     digestBtn.textContent = n ? `Digest (${n})` : 'Digest';
     digestBtn.style.background = n ? '#b0602c' : '#7e4f2c';

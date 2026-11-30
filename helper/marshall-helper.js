@@ -1985,6 +1985,7 @@ const deputy = require('./deputy/deputy').create({
   gmailDraft: gmailDraftForDeputy,
   servers: { gmail: GMAIL_SERVER },
   resultsDir: (settings().deputy || {}).resultsDir || path.join(HERE, '..', 'rodeoai-results'),
+  limits: () => readJSON(LIMITS_FILE, {}),
   settings,
 });
 // files Marshall saved in folders before the General Store came back: copied in once (the originals stay)

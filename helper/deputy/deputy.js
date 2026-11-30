@@ -29,7 +29,7 @@ const MAX_BATCH = 20;           // events in one run
 const MAX_READ_TURNS = 2;       // extra turns per run to read memory files
 const MAX_ATTEMPTS = 3;         // a run that keeps failing stops retrying and tells the Sheriff
 const MAX_PER_DIGEST = 7;
-const DEFAULTS = { runsPerDay: 30, itemsPerDay: 15, urgentPerDay: 2 };
+const DEFAULTS = { runsPerDay: null, itemsPerDay: 15, urgentPerDay: 2 };   // no daily run cap: your plan's 5-hour and weekly limits decide (a cap can still be set in settings)
 const DECISION_DELAY = Number(process.env.DEPUTY_DECISION_DELAY_MS) || 60e3;   // a few taps in a row go into one run
 const TICK = Number(process.env.DEPUTY_TICK_MS) || 60e3;
 const TIMER_POLL = Number(process.env.DEPUTY_TIMER_POLL_MS) || 5 * 60e3;   // the scheduler looks every 5 minutes
@@ -45,7 +45,7 @@ const oneLine = (t, n) => clip(String(t || '').replace(/\s+/g, ' ').trim(), n);
 const hash = (...parts) => crypto.createHash('sha1').update(parts.map(String).join('\u0000')).digest('hex').slice(0, 16);
 const slug = (t) => String(t || 'untitled').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'untitled';
 
-function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clock = () => new Date(), servers, resultsDir = null, store = null }) {
+function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clock = () => new Date(), servers, resultsDir = null, store = null, limits = () => ({}) }) {
   const ny = () => nyNow(clock());
   const dir = path.join(home, 'deputy');
   const events = table(path.join(dir, 'events.json'), { seq: 0, list: [] });
@@ -86,7 +86,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
     const res = events.update(t => {
       if (key) { const same = t.list.find(e => e.key === key); if (same) return { id: same.id, duplicate: true }; }
       const e = { id: 'e' + (++t.seq), type, key, text: clip(text, 8000), data, trusted: trusted !== undefined ? !!trusted : !UNTRUSTED_TYPES.has(type),
-        status: 'new', attempts: 0, created: new Date().toISOString(), notBefore: delayMs ? Date.now() + delayMs : 0 };
+        status: 'new', attempts: 0, created: new Date().toISOString(), notBefore: delayMs ? clock().getTime() + delayMs : 0 };
       t.list.push(e);
       // keep the table small: drop the oldest finished events
       const finished = t.list.filter(x => x.status === 'done');
@@ -105,7 +105,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
     return n;
   }
   function claim() {
-    const now = Date.now();
+    const now = clock().getTime();
     return events.update(t => {
       const ready = t.list.filter(e => e.status === 'new' && (!e.notBefore || e.notBefore <= now)).slice(0, MAX_BATCH);
       for (const e of ready) { e.status = 'claimed'; e.claimedBy = bootId; e.attempts++; }
@@ -115,7 +115,25 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
 
   // ---------- run budget ----------
   const runsToday = () => (state.read().runs[ny().date] || 0);
-  const underCap = () => runsToday() < caps().runsPerDay;
+  const underCap = () => !caps().runsPerDay || runsToday() < caps().runsPerDay;
+  // your Claude plan's limits: when the 5-hour or weekly limit is used up, Marshall waits for the refill
+  function planBlockedUntil() {
+    const l = limits() || {}, now = clock().getTime();
+    const until = [l.fiveHour, l.weekly].filter(w => w && w.status === 'rejected' && w.resetsAt && w.resetsAt * 1000 > now).map(w => w.resetsAt * 1000);
+    return until.length ? Math.max(...until) : 0;
+  }
+  const isPlanLimit = (msg) => /usage limit|rate.?limit|limit reached|hit your limit|out of (extra )?usage|resets? (at|in)/i.test(String(msg || ''));
+  function pauseForPlan(until, ids, inChat) {
+    const at = new Date(until).toLocaleString('en-US', { timeZone: TZ, weekday: 'short', hour: 'numeric', minute: '2-digit' });
+    events.update(t => { for (const e of t.list) if (ids.includes(e.id)) { e.status = 'new'; e.attempts = Math.max(0, e.attempts - 1); e.notBefore = until + 60e3; } });
+    const d = ny().date, s = state.read();
+    if (s.warned.plan !== String(until)) {
+      state.update(x => { x.warned.plan = String(until); x.pausedUntil = until; });
+      log('Village helper', 'Marshall', `Your Claude plan's limit is used up; Marshall waits until it refills (${at} New York time).`, 'system');
+      if (inChat) log('Marshall', 'Sheriff', `(Your Claude plan's limit is used up for now. I'll pick this up when it refills, around ${at}.)`, 'system', { chat: 'marshall' });
+    }
+    setTimeout(kick, Math.max(1000, until + 61e3 - clock().getTime())).unref();
+  }
   const countRun = () => state.update(s => { const d = ny().date; s.runs = { [d]: (s.runs[d] || 0) + 1 }; });
 
   // ---------- the worker: exactly one at a time ----------
@@ -125,6 +143,8 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
     try {
       for (;;) {
         if (!underCap()) { capReached(); break; }
+        const blocked = planBlockedUntil();
+        if (blocked) { const ready = events.read().list.filter(e => e.status === 'new' && (!e.notBefore || e.notBefore <= clock().getTime())).map(e => e.id); if (ready.length) pauseForPlan(blocked, ready, false); break; }
         const batch = claim();
         if (!batch.length) break;
         await runBatch(batch);
@@ -141,7 +161,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
   }
 
   async function runBatch(batch) {
-    const runId = 'r' + Date.now().toString(36);
+    const runId = 'r' + clock().getTime().toString(36);
     const ids = batch.map(e => e.id);
     const untrusted = new Set(batch.filter(e => !e.trusted).map(e => e.id));
     let answer = '';
@@ -164,11 +184,13 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
       events.update(t => { for (const e of t.list) if (ids.includes(e.id)) { e.status = 'done'; e.doneAt = new Date().toISOString(); e.run = runId; } });
       runsLog.update(r => { r.list.push({ run: runId, time: clock().toISOString(), events: ids, answer: clip(answer, 6000) }); r.list = r.list.slice(-60); });
     } catch (err) {
+      // your plan's limit, not a fault: wait for the refill without using up the retries
+      if (isPlanLimit(err.message) || planBlockedUntil()) { pauseForPlan(planBlockedUntil() || clock().getTime() + 30 * 60e3, ids, batch.some(e => e.type === 'sheriff_message')); return; }
       const failed = [];
       events.update(t => {
         for (const e of t.list) if (ids.includes(e.id)) {
           if (e.attempts >= MAX_ATTEMPTS) { e.status = 'failed'; e.error = oneLine(err.message, 300); failed.push(e.id); }
-          else { e.status = 'new'; e.notBefore = Date.now() + 60e3 * e.attempts; }
+          else { e.status = 'new'; e.notBefore = clock().getTime() + 60e3 * e.attempts; }
         }
       });
       log('Village helper', 'Marshall', `Marshall's run didn't finish (${oneLine(err.message, 200)}). ${failed.length ? `Gave up on ${failed.length} event(s) after ${MAX_ATTEMPTS} tries.` : "It'll be retried."}`, 'problem');
@@ -199,7 +221,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
     const waiting = actions.read().list.filter(a => a.status === 'waiting');
     const notes = s.helperNotes || [];
     if (notes.length) state.update(x => { x.helperNotes = []; });
-    const lines = [`Run ${runId} · ${now.weekday} ${now.date} ${now.time} (${TZ}). Runs used today: ${runsToday()} of ${caps().runsPerDay}.`];
+    const lines = [`Run ${runId} · ${now.weekday} ${now.date} ${now.time} (${TZ}). Runs today: ${runsToday()}${caps().runsPerDay ? ` of ${caps().runsPerDay}` : ''}.`];
     if (notes.length) lines.push(`Notes from the helper about your last answer:\n${notes.map(n => `- ${n}`).join('\n')}`);
     lines.push(waiting.length ? `Waiting on the Sheriff in his digest (don't ask again): ${waiting.map(a => `${a.id} ${a.type} "${a.title}" (Lane ${a.lane}: ${a.rule})`).join('; ')}` : 'Nothing is waiting on the Sheriff.');
     const open = timers.list();
@@ -325,7 +347,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
   }
   const title = (a) => oneLine(a.fields.subject || a.fields.target || a.body.split('\n')[0] || a.type, 80);
   function isDuplicate(key) {
-    const since = Date.now() - 3 * 864e5;
+    const since = clock().getTime() - 3 * 864e5;
     return actions.read().list.some(x => x.key === key && Date.parse(x.created) > since);
   }
   function remember(key, a, lane, status) {
@@ -417,7 +439,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
   // ---------- the outbox and digests ----------
   function addOutbox(text, importance = 2, kind = 'message', run = null) {
     const key = hash(kind, oneLine(text, 400));
-    const since = Date.now() - 2 * 864e5;
+    const since = clock().getTime() - 2 * 864e5;
     return outbox.update(t => {
       if (t.list.some(o => o.key === key && Date.parse(o.created) > since)) return null;
       const o = { id: 'o' + (++t.seq), key, kind, text: kind === 'summary' ? String(text).slice(0, 1200) : oneLine(text, 400), importance: [1, 2, 3].includes(importance) ? importance : 2, created: new Date().toISOString(), status: 'waiting', run };
@@ -523,7 +545,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
   function status() {
     const now = ny(), s = state.read(), c = caps(), m = mem.alwaysLoaded();
     const acts = actions.read().list, ev = events.read().list;
-    return { runsToday: s.runs[now.date] || 0, runCap: c.runsPerDay, itemsToday: s.items[now.date] || 0, itemCap: c.itemsPerDay, busy,
+    return { runsToday: s.runs[now.date] || 0, runCap: c.runsPerDay, pausedUntil: planBlockedUntil() || null, itemsToday: s.items[now.date] || 0, itemCap: c.itemsPerDay, busy,
       inbox: ev.filter(e => e.status === 'new' || e.status === 'claimed').length, failed: ev.filter(e => e.status === 'failed').length,
       waiting: acts.filter(a => a.status === 'waiting').length, memory: { size: m.size, max: m.max }, handledSince: s.handledSince || 0,
       nextDigest: (DIGEST_SLOTS.find(x => x.at > now.time) || DIGEST_SLOTS[0]).at, time: now, timers: timers.list().length, dreaming: !!s.dreaming };

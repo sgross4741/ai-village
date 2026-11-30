@@ -137,7 +137,8 @@ The last 50 entries: time, action, lane, who decided, the decision, the role and
 
 - At **7:00**, **12:30** (only if something's waiting) and **20:00** New York time, and only when something needs you; a quiet day sends nothing. If your Mac was asleep, the latest missed one comes when it wakes.
 - "Handled for you: N" (with the audit log one click away), then at most **7 items**, most important first, each one line: what, why, Marshall's recommendation, and the buttons. The rest carry to the next digest.
-- At most **15 items a day** reach you, and at most **30 Marshall runs a day** (shown under the health bar). Change them in `marshall-home/settings.json`: `"deputy": { "itemsPerDay": 15, "runsPerDay": 30 }`.
+- At most **15 items a day** reach you unasked (Digest now and the Digest tab always show everything waiting). Change it in `marshall-home/settings.json`: `"deputy": { "itemsPerDay": 15 }`.
+- **No daily cap on Marshall's runs:** your plan's 5-hour and weekly limits decide (the health bar shows both, and his runs today are counted under it). When a limit is used up, Marshall waits for the refill and then picks up where he left off: nothing is lost and no retries are used up. The helper's overall safety net of 300 runs a day (against a runaway loop) stays. If you ever want a cap again: `"runsPerDay": 30`.
 
 ## Files (`helper/marshall-home/deputy/`)
 
