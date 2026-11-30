@@ -1,6 +1,6 @@
 # Deputy Marshall: one always-on agent
 
-Since 2026-11-30 the village runs a single agent, **Marshall, your Deputy**. The ten townspeople are parked (their charters are in `archive/agents/`); in Phase 3 they come back as role skills Marshall loads when a job needs one.
+Since 2026-11-30 the village runs a single agent, **Marshall, your Deputy**. The ten townspeople are parked (their charters are in `archive/agents/`); their jobs are now **role skills** Marshall loads when a job needs one.
 
 Design: Anthropic's "Building always-on agents" (inbox, timers, memory, permissions, outbox), with one agent and skills instead of a router and subagents.
 
@@ -25,6 +25,37 @@ Crash-safe: an event is marked done only after its run finishes, so if the helpe
 - Anything based on content someone else wrote (emails, pages, files, coach notes) is raised from Lane A to at least Lane B. That content reaches Marshall only inside the run's message, fenced as `<untrusted_content>`, never in his instructions.
 - What approval does in Lane B: **gmail_draft** saves a draft to your Gmail through a locked-down run whose only tool is `create_draft` (you send it). **proposal_draft, offer_idea** are saved in `marshall-home/deputy/approved/`. **drive_draft_document** and **calendar_event_proposal** are saved there too (Marshall has no Drive or calendar access; you add them). **charter_or_skill_change** updates his standing rules (`memory/instructions.md`).
 - Lane C items show in the digest with **Done (I did it)** and **Reject**.
+
+## Roles (`skills/`, enforced in `roles.js`)
+
+The ten charters became short skill files (`skills/<role>/SKILL.md`), each with a `description` saying when to load it. Every run lists the roles; Marshall answers `LOAD <role>` and gets the full skill back (it stays loaded for the day). Active for the 90-day RodeoAI validation:
+
+| Role | From | For |
+|---|---|---|
+| research | Clem Pike (Prospecting) | finding coaches, riders, clubs; what they need |
+| outreach | Rufus Quill (Marketing & Content) | coach and rider recruiting emails; **the only role with Gmail drafts** |
+| product | Ezra Tinsley (Product) | specs, the scoring prompt, what to fix next |
+| analyst | Silas Tally (Operations & Analytics) | the validation numbers, the 90-day goal, the weekly summary |
+
+Parked, each with a wake condition in its file: sales (Augustus), delivery (Jo), client_success (Hattie), partnerships (Winona), finance (Mortimer), legal (Beatrice). They act only when loaded on purpose; the load is in the audit log, and Marshall tells you in one line.
+
+Skills don't restrict anything by themselves, so **what each role may request is a table in code** (`roles.js`). Every ACTION names its role (none = Marshall himself: his notes, his follow-ups, asking you); the helper refuses a role that isn't loaded, or a request the role isn't allowed, before the lanes are even checked. Any role may raise a Lane C item (that only asks you). An approved change to a skill edits its text only (`marshall-home/skills/`), never the table.
+
+No subagents: Marshall has no web access, so there's no research sweep a subagent could run. If web research comes back, Phase 4's evals compare a subagent against the skill first.
+
+## Hard blocks (in the helper, not in prompts)
+
+- **No tools:** every run starts with no built-in tools and no connectors.
+- **Two independent blocks for every "never":** the tool gate (a PreToolUse hook that denies anything not in that run's policy, and logs the attempt) and **deny rules** passed in the run's settings (63 tools: commands, files, web, agents, every Gmail tool but create_draft, Calendar, Drive, Notion, Higgsfield). Claude Code's docs: no hook or setting can override a deny rule.
+- **No secrets:** a run gets only the environment Claude Code needs (PATH, HOME, locale, proxy and certificate settings). API keys (like `DEEPSEEK_API_KEY`), tokens and passwords on your Mac never reach it.
+- **The Gmail draft run** (only after you approve): create_draft is the one tool allowed; sending is denied twice over.
+- `node helper/marshall-helper.js --check-safety` checks all of this without using your allowance.
+
+**Why the "defer" hook isn't used:** Claude Code has it (`permissionDecision: "defer"` ends a `-p` run with the tool call saved; `--resume` continues it). But it needs Marshall to call a tool (he has none, and adding one would be a new tool), works only when a turn makes a single tool call (so one approval per run, no batched digest), and freezes the conversation until you answer (so Marshall would block on you). The helper does the same thing without those limits: the run ends, the request is saved with its run, it goes to your digest, and your answer comes back as an inbox event that continues the day's conversation.
+
+## Urgent path
+
+A Lane C item Marshall marks `URGENT: yes` reaches you at once (its own one-item digest and a Mac notification), at most **2 a day**; the rest wait for the next digest. Never for anything based on content someone else wrote.
 
 ## Timers (`timers.js`)
 

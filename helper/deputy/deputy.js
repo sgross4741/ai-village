@@ -17,6 +17,7 @@ const { table, appendOnly } = require('./store');
 const { laneFor, marshallMayApprove } = require('./lanes');
 const memoryLib = require('./memory');
 const timersLib = require('./timers');
+const rolesLib = require('./roles');
 
 const TZ = 'America/New_York';
 const DIGEST_SLOTS = [{ at: '07:00' }, { at: '12:30', onlyIfWaiting: true }, { at: '20:00' }];
@@ -26,7 +27,7 @@ const MAX_BATCH = 20;           // events in one run
 const MAX_READ_TURNS = 2;       // extra turns per run to read memory files
 const MAX_ATTEMPTS = 3;         // a run that keeps failing stops retrying and tells the Sheriff
 const MAX_PER_DIGEST = 7;
-const DEFAULTS = { runsPerDay: 30, itemsPerDay: 15 };
+const DEFAULTS = { runsPerDay: 30, itemsPerDay: 15, urgentPerDay: 2 };
 const DECISION_DELAY = Number(process.env.DEPUTY_DECISION_DELAY_MS) || 60e3;   // a few taps in a row go into one run
 const TICK = Number(process.env.DEPUTY_TICK_MS) || 60e3;
 const TIMER_POLL = Number(process.env.DEPUTY_TIMER_POLL_MS) || 5 * 60e3;   // the scheduler looks every 5 minutes
@@ -61,6 +62,8 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
   const record = (e) => audit.add({ time: new Date().toISOString(), event: e.event || null, role: e.role || 'deputy', action: e.action, lane: e.lane || null,
     decided_by: e.by, decision: e.decision, rule: e.rule || null, reason: e.reason ? oneLine(e.reason, 300) : null, ref: e.ref || null });
   const timers = timersLib.create({ home, addEvent: (...x) => addEvent(...x), record, clock });
+  const roles = rolesLib.create({ overrideDir: path.join(home, 'skills') });
+  const loadedToday = () => new Set(((state.read().loaded || {})[ny().date]) || []);   // roles loaded in today's conversation
 
   // ---------- the inbox ----------
   // write the event and answer at once; the worker picks it up. A repeated key is the same event.
@@ -134,9 +137,10 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
         countRun();
         answer = await ask('marshall', systemPrompt(), msg, { session: 'marshall-' + ny().date });
         const wants = [...answer.matchAll(/^\s*READ\s+(\S+)\s*$/gim)].map(m => m[1]).slice(0, 3);
+        const loads = [...answer.matchAll(/^\s*LOAD\s+([a-z_]+)\s*$/gim)].map(m => m[1].toLowerCase()).slice(0, 2);
         const final = /^\s*(SAY|SEND|ACTION|NOTHING)\b/im.test(answer);
-        if (!wants.length || final || reads >= MAX_READ_TURNS || !underCap()) break;
-        msg = wants.map(w => { const t = mem.read(w); return t === null ? `<file path="${w}">(not a memory file you can read)</file>` : `<file path="${w}">\n${t || '(empty)'}\n</file>`; }).join('\n') + '\nNow answer the events.';
+        if ((!wants.length && !loads.length) || final || reads >= MAX_READ_TURNS || !underCap()) break;
+        msg = [...loads.map(loadRole), ...wants.map(w => { const t = mem.read(w); return t === null ? `<file path="${w}">(not a memory file you can read)</file>` : `<file path="${w}">\n${t || '(empty)'}\n</file>`; })].join('\n') + '\nNow answer the events.';
       }
       const out = parse(answer);
       apply(out, batch, runId, untrusted);
@@ -157,11 +161,20 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
     }
   }
 
+  // a role skill, loaded into today's conversation (progressive disclosure: only when a job needs it)
+  function loadRole(role) {
+    if (!roles.roles().includes(role)) return `<skill name="${role}">(no such role; the roles are: ${roles.roles().join(', ')})</skill>`;
+    const m = roles.meta(role);
+    state.update(x => { const d = ny().date; x.loaded = { [d]: [...new Set([...((x.loaded || {})[d] || []), role])] }; });
+    record({ action: 'load_role', role, by: 'Marshall', decision: m.status === 'parked' ? 'loaded a parked role' : 'loaded', rule: m.status === 'parked' ? 'parked roles act only when loaded on purpose' : 'active role', reason: role });
+    return `<skill name="${role}" status="${m.status}">\n${m.text.replace(/^---\n[\s\S]*?\n---\n/, '').trim()}\n</skill>`;
+  }
+
   // ---------- what Marshall reads each run ----------
   function systemPrompt() {
     const m = mem.alwaysLoaded();
     if (m.warn) { const d = ny().date; if (state.read().warned.memory !== d) { state.update(s => { s.warned.memory = d; }); addOutbox(`Marshall's always-loaded memory is ${(m.size / 1000).toFixed(1)} KB of ${(m.max / 1000).toFixed(0)} KB. He should move detail into notes/ files.`, 3, 'memory'); } }
-    return fs.readFileSync(path.join(__dirname, 'marshall.md'), 'utf8') + '\n\n## Your notes\n' + m.text;
+    return fs.readFileSync(path.join(__dirname, 'marshall.md'), 'utf8') + `\n\n## Roles you can load (LOAD <name>)\n${roles.index()}` + '\n\n## Your notes\n' + m.text;
   }
   const fence = (t) => String(t).replace(/<\/?\s*(event|untrusted_content|file)\b/gi, '[tag]');
   function eventsMessage(batch, runId) {
@@ -175,6 +188,8 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
     const open = timers.list();
     lines.push(open.length ? `Your open follow-ups and the Sheriff's schedules (don't set the same one twice):\n${open.slice(0, 15).map(x => `- ${x.id} ${x.kind === 'schedule' ? x.label : x.atText}: ${oneLine(x.text, 120)}`).join('\n')}` : 'No follow-ups or schedules are set.');
     lines.push(`Memory files you can READ: ${mem.list().join(', ') || '(none yet)'}`);
+    const loaded = [...loadedToday()];
+    lines.push(loaded.length ? `Roles loaded today (you can act in them): ${loaded.join(', ')}` : 'No roles loaded today: LOAD one before acting in it.');
     lines.push('New events, oldest first:');
     for (const e of batch) {
       const head = `<event id="${e.id}" type="${e.type}" trust="${e.trusted ? 'trusted' : 'untrusted'}" at="${e.created}">`;
@@ -223,6 +238,10 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
       const derived = from.some(x => untrusted.has(x)) || (untrusted.size > 0 && !from.length);
       const { lane, rule } = laneFor(a.type, { untrusted: derived });
       const base = { event: (from.length ? from : [...batchIds]).join(','), role: a.fields.role || 'deputy', action: a.type, lane };
+      const role = String(a.fields.role || 'deputy').toLowerCase();
+      base.role = role;
+      const may = role === 'deputy' ? roles.allowed('deputy', a.type) : !loadedToday().has(role) ? { ok: false, why: `the ${role} role isn't loaded today (LOAD ${role} first)` } : roles.allowed(role, a.type);
+      if (!may.ok) { record({ ...base, by: 'helper', decision: 'rejected', rule: 'role not allowed this action', reason: may.why }); helperNote(`Your ${a.type} was not done: ${may.why}.`); continue; }
       const problem = a.malformed || check(a);
       if (problem) { record({ ...base, by: 'helper', decision: 'rejected', rule: 'malformed request', reason: problem }); helperNote(`Your ${a.type || 'ACTION'} was not done: ${problem}`); continue; }
       const key = hash(a.type, a.fields.target || '', a.fields.to || '', a.fields.subject || '', a.body);
@@ -245,7 +264,20 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
         return x.id;
       });
       record({ ...base, by: 'helper', decision: 'queued for the Sheriff', rule, reason: title(a), ref: id });
+      if (lane === 'C' && /^(yes|true)$/i.test(a.fields.urgent || '') && !derived) urgent(id);   // never for something an outsider wrote
     }
+  }
+  // the one urgent path: a time-sensitive Lane C item reaches the Sheriff now, at most 2 a day
+  function urgent(id) {
+    const d = ny().date, used = ((state.read().urgent || {})[d]) || 0;
+    if (used >= caps().urgentPerDay) {
+      record({ action: 'urgent', by: 'helper', decision: 'held for the next digest', rule: `at most ${caps().urgentPerDay} urgent items a day`, ref: id });
+      helperNote(`${id} was marked urgent, but today's ${caps().urgentPerDay} urgent messages are used: it goes in the next digest.`);
+      return;
+    }
+    state.update(x => { x.urgent = { [d]: used + 1 }; });
+    digestNow('urgent', { only: [id] });
+    record({ action: 'urgent', by: 'helper', decision: 'sent now', rule: `urgent Lane C (${used + 1} of ${caps().urgentPerDay} today)`, ref: id });
   }
   // the minimum each request needs
   function check(a) {
@@ -255,6 +287,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
     if (a.type === 'update_own_notes' && !mem.resolve(a.fields.target, 'write')) return `"${a.fields.target || '(no TARGET)'}" isn't a memory file you can write (notes/<name>.md, progress/<name>.md, index.md or reported.md; instructions.md needs the Sheriff: use charter_or_skill_change)`;
     if (a.type === 'gmail_draft' && a.fields.to && !/^[^\s@<>]+@[^\s@<>]+\.[a-z]{2,}$/i.test(a.fields.to)) return `"${a.fields.to}" isn't an email address`;
     if (a.body.length > 20000) return 'the BODY is too long (20,000 characters at most)';
+    if (a.type === 'charter_or_skill_change' && !/^instructions\.md$|^skills\/[a-z_]+(\/SKILL)?(\.md)?$/i.test(a.fields.target || '')) return 'TARGET must be instructions.md or skills/<role>';
     if (a.type === 'set_follow_up' && !timersLib.parseWhen(a.fields.when, clock())) return `WHEN "${a.fields.when || ''}" isn't a time the helper understands (try "in 3 days", "tomorrow 9am", "Monday 9:00" or "2026-12-04 15:30")`;
     if (a.type === 'cancel_follow_up' && !/^f\d+$/.test(a.fields.target || '')) return 'TARGET must be a follow-up id like f12';
     if (a.type === 'set_schedule' && !timersLib.parseEvery(a.fields.every)) return `EVERY "${a.fields.every || ''}" isn't a schedule the helper understands (try "Sunday 18:00", "weekdays 8am" or "day 7:30")`;
@@ -341,7 +374,9 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
       case 'calendar_event_proposal': return `Saved in ${save('calendar')}. Marshall can't write to your calendar; add it yourself.`;
       case 'charter_or_skill_change': {
         if (/^instructions\.md$/i.test(a.fields.target || '')) return `Updated memory/${mem.write('instructions.md', body, a.fields.mode === 'replace' ? 'replace' : 'append', { allowInstructions: true })}.`;
-        return `Saved as a proposal in ${save('charter-change')} (role skills come in Phase 3).`;
+        const sk = (a.fields.target || '').match(/^skills\/([a-z_]+)(?:\/SKILL)?(?:\.md)?$/i);
+        if (sk) return `Updated the ${sk[1]} role's skill (${roles.writeOverride(sk[1].toLowerCase(), body)}). What the role may request stays fixed in the helper.`;
+        return `Saved as a proposal in ${save('charter-change')}.`;
       }
       case 'set_schedule': { const x = timers.addSchedule({ every: a.fields.every, text: body, by: 'Marshall, approved by the Sheriff', derived: !!a.derived }); return `Schedule ${x.id}: ${x.label}. Each time it uses one of Marshall's runs.`; }
       // a Lane A request raised to Lane B (it came from untrusted content): once approved, do it as usual
@@ -370,19 +405,19 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
       ...msgs.map(o => ({ ref: o.id, kind: o.kind, lane: null, importance: o.importance, created: o.created }))]
       .sort((x, y) => x.importance - y.importance || (LANE_RANK[x.lane] ?? 2) - (LANE_RANK[y.lane] ?? 2) || x.created.localeCompare(y.created));
   }
-  function digestNow(slot = 'now', { onlyIfWaiting = false } = {}) {
+  function digestNow(slot = 'now', { onlyIfWaiting = false, only = null } = {}) {
     const now = ny(), s = state.read();
-    const room = Math.max(0, caps().itemsPerDay - (s.items[now.date] || 0));
-    const all = candidates();
+    const room = only ? only.length : Math.max(0, caps().itemsPerDay - (s.items[now.date] || 0));
+    const all = only ? candidates().filter(c => only.includes(c.ref)) : candidates();
     if (onlyIfWaiting && !all.length) return null;
     const take = all.slice(0, Math.min(MAX_PER_DIGEST, room));
-    const handled = s.handledSince || 0;
+    const handled = only ? 0 : s.handledSince || 0;
     if (!take.length && !handled) return null;              // nothing to say: stay quiet
     const acts = actions.read().list, msgs = outbox.read().list;
     const items = take.map(c => {
       if (c.kind === 'action') {
         const a = acts.find(x => x.id === c.ref);
-        return { ref: a.id, kind: 'action', lane: a.lane, type: a.type, what: `${LABEL[a.type] || a.type.replace(/_/g, ' ')}: ${a.title}`, why: a.why, recommend: a.recommend, untrusted: a.derived, importance: a.importance };
+        return { ref: a.id, kind: 'action', lane: a.lane, type: a.type, what: `${labelOf(a.type)}: ${a.title}`, why: a.why, recommend: a.recommend, untrusted: a.derived, importance: a.importance };
       }
       const o = msgs.find(x => x.id === c.ref);
       return { ref: o.id, kind: o.kind, what: o.text, importance: o.importance };
@@ -395,12 +430,14 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
     const shownIds = new Set(items.map(i => i.ref));
     actions.update(t => { for (const a of t.list) if (shownIds.has(a.id)) a.shown = d.id; });
     outbox.update(t => { for (const o of t.list) if (shownIds.has(o.id)) { o.status = 'shown'; o.shown = d.id; } });
-    state.update(x => { x.items[now.date] = (x.items[now.date] || 0) + items.length; x.items = { [now.date]: x.items[now.date] }; x.handledSince = 0; });
+    state.update(x => { x.items[now.date] = (x.items[now.date] || 0) + items.length; x.items = { [now.date]: x.items[now.date] }; if (!only) x.handledSince = 0; });
     if (items.length) mem.noteReported(items.map(i => `${now.date} ${slot}: ${oneLine(i.what, 140)}`));
     log('Marshall', 'Sheriff', `Digest (${slot}): handled for you: ${handled}. ${items.length ? `${items.length} item${items.length > 1 ? 's' : ''} for you.` : 'Nothing needs you.'}${d.overflow ? ` ${d.overflow} more next time.` : ''}`, 'digest', { digest: d.id });
-    if (items.length) notify(`${items.length} item${items.length > 1 ? 's' : ''} for you${handled ? `; handled for you: ${handled}` : ''}. Press N in the village.`);
+    if (only && items.length) notify(`Urgent: ${oneLine(items[0].what, 120)}. Press N in the village.`);
+    else if (items.length) notify(`${items.length} item${items.length > 1 ? 's' : ''} for you${handled ? `; handled for you: ${handled}` : ''}. Press N in the village.`);
     return d;
   }
+  const labelOf = (t) => LABEL[t] || (t.charAt(0).toUpperCase() + t.slice(1)).replace(/_/g, ' ');
   const LABEL = { gmail_draft: 'Gmail draft', proposal_draft: 'Proposal draft', offer_idea: 'Offer idea', drive_draft_document: 'Document for Drive', calendar_event_proposal: 'Calendar event', charter_or_skill_change: 'Change to standing rules' };
 
   // ---------- the clock: digests on schedule (and anything waiting to be retried) ----------
@@ -445,11 +482,11 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
     const live = (i) => { if (i.kind !== 'action') return i; const a = acts.find(x => x.id === i.ref) || {}; return { ...i, status: a.status, result: a.result, body: a.body, fields: a.fields }; };
     const list = digests.read().list.slice(-limit).reverse().map(d => ({ ...d, items: d.items.map(live) }));
     // still waiting from earlier digests
-    const waiting = acts.filter(a => a.status === 'waiting' && a.shown).map(a => live({ ref: a.id, kind: 'action', lane: a.lane, type: a.type, what: `${LABEL[a.type] || a.type}: ${a.title}`, why: a.why, recommend: a.recommend, untrusted: a.derived }));
+    const waiting = acts.filter(a => a.status === 'waiting' && a.shown).map(a => live({ ref: a.id, kind: 'action', lane: a.lane, type: a.type, what: `${labelOf(a.type)}: ${a.title}`, why: a.why, recommend: a.recommend, untrusted: a.derived }));
     return { digests: list, waiting, status: status() };
   }
 
-  return { addEvent, kick, start, recover, decide, digestNow, tick, status, digestView, audit: (n) => audit.tail(n), mem, parse, timers, sheriffTimers, _tables: { events, actions, outbox, digests, state } };
+  return { addEvent, kick, start, recover, decide, digestNow, tick, status, digestView, audit: (n) => audit.tail(n), mem, parse, timers, sheriffTimers, roles, _tables: { events, actions, outbox, digests, state } };
 }
 
 module.exports = { create, nyNow, DIGEST_SLOTS, TZ };

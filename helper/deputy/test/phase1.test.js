@@ -21,9 +21,13 @@ function village({ script, clock, settings } = {}) {
     notify: (t) => notes.push(t),
     gmailDraft: async (g) => { drafts.push(g); return { saved: true, link: 'https://mail.google.com/mail/u/0/#drafts?compose=x1' }; } });
   d.mem.ensure();
+  // Phase 3: requests need their role loaded; these tests are about the inbox and lanes, so load them all
+  const { nyNow } = require('../deputy');
+  d._tables.state.update(x => { x.loaded = Object.fromEntries([nyNow().date, '2026-12-01'].map(day => [day, d.roles.roles()])); });
   return { d, home, calls, logs, notes, drafts, events: () => d._tables.events.read().list, actions: () => d._tables.actions.read().list, audit: () => d.audit(500) };
 }
-const action = (type, fields, body) => `ACTION ${type}\n${Object.entries(fields).map(([k, v]) => `${k.toUpperCase()}: ${v}`).join('\n')}\nBODY:\n${body}\nEND ACTION`;
+const ROLE_FOR = { gmail_draft: 'outreach', proposal_draft: 'outreach', offer_idea: 'sales' };
+const action = (type, fields, body) => (fields = { ...(ROLE_FOR[type] && !fields.role ? { role: ROLE_FOR[type] } : {}), ...fields }, `ACTION ${type}\n${Object.entries(fields).map(([k, v]) => `${k.toUpperCase()}: ${v}`).join('\n')}\nBODY:\n${body}\nEND ACTION`);
 
 test('a message is acknowledged at once, answered in one run, and marked done', async () => {
   const v = village({ script: () => 'SAY: Howdy, Sheriff. Nothing needs you.' });

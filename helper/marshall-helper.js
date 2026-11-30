@@ -41,7 +41,7 @@ const DRAFT_TOOL = `mcp__${GMAIL_SERVER}__create_draft`;
 const BLOCKED_TOOLS = ['Bash', 'Edit', 'Write', 'Read', 'Glob', 'Grep', 'NotebookEdit', 'WebFetch', 'WebSearch', 'Task', 'Agent',
   'TodoWrite', 'Skill', 'SlashCommand', 'BashOutput', 'KillShell', 'CronCreate', 'CronDelete', 'ScheduleWakeup', 'PushNotification',
   'SendMessage', 'SendUserFile', 'Artifact', 'Workflow', 'ToolSearch', 'ExitPlanMode', 'EnterWorktree', 'ExitWorktree',
-  'mcp__claude_ai_Higgsfield', 'mcp__claude_ai_Claude_Docs', 'mcp__claude_ai_Google_Calendar', 'mcp__claude_ai_Google_Drive',
+  'mcp__claude_ai_Higgsfield', 'mcp__claude_ai_Claude_Docs', 'mcp__claude_ai_Google_Calendar', 'mcp__claude_ai_Google_Drive', 'mcp__claude_ai_Notion',
   ...['send_message', 'reply', 'forward', 'update_draft', 'delete_draft', 'list_drafts', 'get_draft', 'get_thread', 'get_message',
     'search_threads', 'list_labels', 'label_thread', 'unlabel_thread', 'label_message', 'unlabel_message', 'update_message_labels',
     'apply_sensitive_thread_label', 'apply_sensitive_message_label', 'trash_thread', 'trash_message', 'untrash_thread', 'untrash_message',
@@ -131,10 +131,14 @@ const shortName = (key) => { const p = allSeats().find(t => t.key === key) || wo
 // ---------- running Claude Code (your subscription, no tools) ----------
 // Only your Claude subscription login: remove every way Claude Code could bill
 // somewhere else (API keys, other providers, another server address).
+// Only what Claude Code needs to start and use your login: everything else on this computer (API keys
+// like DEEPSEEK_API_KEY, tokens, passwords) never reaches a run.
+const ENV_KEEP = /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|TMP|TEMP|LANG|LC_[A-Z]+|TERM|TZ|XDG_[A-Z_]+|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|HTTPS?_PROXY|https?_proxy|NO_PROXY|no_proxy|SYSTEMROOT|APPDATA|LOCALAPPDATA|USERPROFILE|CLAUDE_CONFIG_DIR|VILLAGE_LOGIN_ITEM|FAKE_[A-Z0-9_]+)$/;
 function subscriptionEnv(withConnectors) {
-  const env = { ...process.env };
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) if (ENV_KEEP.test(k)) env[k] = v;
   for (const k of Object.keys(env)) {
-    if (/^ANTHROPIC_/.test(k) || /^CLAUDE_CODE_USE_/.test(k) || /^AWS_BEARER_TOKEN_BEDROCK$/.test(k)) delete env[k];
+    if (/^ANTHROPIC_/.test(k) || /^CLAUDE_CODE_USE_/.test(k) || /^AWS_BEARER_TOKEN_BEDROCK$/.test(k) || /(KEY|TOKEN|SECRET|PASSWORD)/i.test(k)) delete env[k];
   }
   if (!withConnectors) env.ENABLE_CLAUDEAI_MCP_SERVERS = 'false';   // no claude.ai connectors (Gmail, Higgsfield...) at all
   return env;
@@ -274,7 +278,10 @@ function lockdown(agent, tools) {
   for (const t of Object.keys(policy)) if (!t.startsWith('mcp__') && !BUILT_IN.has(t)) delete policy[t];
   const allowed = Object.keys(policy);
   const gate = [process.execPath, GATE, agent, ATTEMPTS_FILE, JSON.stringify(policy)].map(shellQuote).join(' ');
-  const settings = { hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: gate }] }] } };
+  // two independent blocks for every "never": the tool gate (a PreToolUse hook that denies anything not in
+  // this run's policy) and deny rules (which no hook or other setting can override)
+  const settings = { hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: gate }] }] },
+    permissions: { deny: BLOCKED_TOOLS.filter(t => !allowed.includes(t)) } };
   const builtIns = allowed.filter(t => BUILT_IN.has(t));
   return ['--tools', builtIns.join(','), '--setting-sources', 'project', '--disable-slash-commands', '--settings', JSON.stringify(settings),
     ...(allowed.length ? ['--allowedTools', allowed.join(',')] : []),
@@ -2327,6 +2334,13 @@ async function checkSafety() {
   try { fs.unlinkSync(path.join(HOME, 'gate-selftest.jsonl')); } catch { /* */ }
   console.log('\nOther checks:');
   say(!Object.keys(subscriptionEnv(false)).some(k => /^ANTHROPIC_|^CLAUDE_CODE_USE_/.test(k)), 'no API key or other billing route reaches Claude Code');
+  { const before = process.env.DEEPSEEK_API_KEY; process.env.DEEPSEEK_API_KEY = 'test-not-a-real-key';
+    say(!('DEEPSEEK_API_KEY' in subscriptionEnv(true)) && !Object.keys(subscriptionEnv(true)).some(k => /KEY|TOKEN|SECRET|PASSWORD/i.test(k)), 'no other keys or secrets on this computer (like the DeepSeek key) reach any run');
+    if (before === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = before; }
+  { const args = lockdown('marshall', null), set = JSON.parse(args[args.indexOf('--settings') + 1]);
+    say(['Bash', 'Read', 'Write', 'Edit', 'WebFetch', 'WebSearch', 'Agent', `mcp__${GMAIL_SERVER}__send_message`, 'mcp__claude_ai_Notion'].every(t => set.permissions.deny.includes(t)), `deny rules on every run (${set.permissions.deny.length} tools), next to the tool gate`);
+    const g = lockdown('rufus', [DRAFT_TOOL]), gs = JSON.parse(g[g.indexOf('--settings') + 1]);
+    say(!gs.permissions.deny.includes(DRAFT_TOOL) && gs.permissions.deny.includes(`mcp__${GMAIL_SERVER}__send_message`), 'the Gmail draft run: create_draft allowed, sending denied'); }
   say(DAILY_RUN_LIMIT > 0, `daily safety limit: ${DAILY_RUN_LIMIT} Claude runs`);
   console.log(problems ? `\n${problems} problem(s) found. Tell Claude what this printed.` : '\nAll good: no agent can send, post, spend or touch your files.');
   process.exitCode = problems ? 1 : 0;
