@@ -2431,6 +2431,54 @@ function probe(agent, tools) {
     child.stdin.end();
   });
 }
+// Which of the draft run's start-up options keeps the Gmail connector from loading? Starts Claude Code
+// several times, adding one option each time, and asks the smallest model which Gmail tools it has
+// (one tiny Haiku run per step; no mail is read or written: every tool call is blocked).
+async function checkGmail() {
+  const ask1 = 'Without calling any tool, list the exact names of the tools you have whose name contains "gmail" (one per line), or answer NONE.';
+  const gate = lockdown('rufus', [DRAFT_TOOL]);
+  const pick = (flag) => { const i = gate.indexOf(flag); return i >= 0 ? [flag, gate[i + 1]] : []; };
+  const blockAll = ['--settings', JSON.stringify({ hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: [process.execPath, GATE, 'gmail-check', path.join(HOME, 'gate-selftest.jsonl'), '{}'].map(shellQuote).join(' ') }] }] } })];
+  const base = ['-p', ask1, '--model', 'haiku', '--output-format', 'stream-json', '--verbose', '--max-turns', '1'];
+  const steps = [
+    ['plain Claude Code (only: every tool call blocked)', [...blockAll]],
+    ['+ no built-in tools (--tools "")', [...blockAll, '--tools', '']],
+    ['+ only project settings (--setting-sources project)', [...blockAll, '--tools', '', '--setting-sources', 'project']],
+    ['+ no slash commands', [...blockAll, '--tools', '', '--setting-sources', 'project', '--disable-slash-commands']],
+    ['+ the village settings (tool gate + deny rules)', ['--tools', '', '--setting-sources', 'project', '--disable-slash-commands', ...pick('--settings')]],
+    ['+ allowed/disallowed tool lists', ['--tools', '', '--setting-sources', 'project', '--disable-slash-commands', ...pick('--settings'), ...pick('--allowedTools'), ...pick('--disallowedTools')]],
+    ['+ dontAsk, a custom system prompt, wait for connectors', [...gate, '--permission-mode', 'dontAsk', '--system-prompt', 'You answer questions about your tools.', '--mcp-config', '{"mcpServers":{}}']],
+    ['+ the advisor (as the real draft run)', [...gate, '--permission-mode', 'dontAsk', '--system-prompt', 'You answer questions about your tools.', '--mcp-config', '{"mcpServers":{}}', '--advisor', ADVISOR]],
+  ];
+  console.log(`Gmail connector check (${steps.length} tiny Haiku runs; every tool call is blocked, no mail is touched)\nClaude Code used by the helper: ${CLAUDE}\n`);
+  const runOne = (args, env) => new Promise((resolve) => {
+    let out = '', done = false, child;
+    const finish = (r) => { if (done) return; done = true; try { child.kill('SIGKILL'); } catch { /* */ } resolve(r); };
+    try { child = spawn(CLAUDE, args, { cwd: ROOM, env, shell: false, windowsHide: true }); } catch (e) { return resolve({ error: e.message }); }
+    const timer = setTimeout(() => finish({ error: 'no answer within 90 seconds' }), 90000);
+    child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
+    child.on('close', () => {
+      clearTimeout(timer);
+      let init = null, result = null;
+      for (const l of out.split('\n')) { try { const j = JSON.parse(l); if (j.type === 'system' && j.subtype === 'init') init = j; if (j.type === 'result') result = j; } catch { /* */ } }
+      finish({ init, answer: result ? String(result.result || '') : '', error: result ? '' : (out.trim().split('\n').pop() || '').slice(0, 200) });
+    });
+    child.stdin.end();
+  });
+  let firstMissing = null;
+  for (const [label, extra] of steps) {
+    const env = { ...subscriptionEnv(true, true), ...CONNECTOR_WAIT_ENV };
+    const r = await runOne([...base, ...extra], env);
+    const servers = r.init ? (r.init.mcp_servers || []).map(m => `${m.name}${m.status && m.status !== 'connected' ? ` (${m.status})` : ''}`) : [];
+    const inInit = r.init && (r.init.tools || []).includes(DRAFT_TOOL);
+    const inAnswer = /create_draft/i.test(r.answer);
+    const ok = inInit || inAnswer;
+    if (!ok && !firstMissing) firstMissing = label;
+    console.log(`${ok ? '  has Gmail ' : '  NO Gmail  '} ${label}${r.error ? `  [${r.error}]` : ''}\n             connectors at start: ${servers.join(', ') || 'none'}${r.answer ? ` · Claude said: ${clip(r.answer.replace(/\s+/g, ' '), 100)}` : ''}`);
+  }
+  try { fs.unlinkSync(path.join(HOME, 'gate-selftest.jsonl')); } catch { /* */ }
+  console.log(firstMissing ? `\nGmail first goes missing at: "${firstMissing}". Send this to Claude.` : '\nGmail loaded at every step. Send this to Claude.');
+}
 async function checkSafety() {
   let problems = 0;
   const say = (ok, text) => { if (!ok) problems++; console.log(`${ok ? '  OK ' : '  !! '} ${text}`); };
@@ -2499,6 +2547,8 @@ async function checkSafety() {
 
 if (process.argv.includes('--check-safety')) {
   checkSafety();
+} else if (process.argv.includes('--check-gmail')) {
+  checkGmail();
 } else if (process.argv.includes('--audit')) {
   // the audit log, newest last: node helper/marshall-helper.js --audit [how many]
   const n = Number(process.argv[process.argv.indexOf('--audit') + 1]) || 50;
