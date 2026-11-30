@@ -1212,7 +1212,7 @@
   digestBtn.addEventListener('click', () => { toggleDigest(); digestBtn.blur(); });
   menuEl.insertBefore(digestBtn, menuEl.firstChild);
   const digestEl = $('digest'), digestBody = $('digest-body'), deputyRuns = $('deputy-runs');
-  let digestData = null, digestEditing = null, auditShown = false, auditText = '', digestTab = 'digest', timerList = [], toolData = { grants: [], catalog: [], roles: [] };
+  let digestData = null, digestEditing = null, auditShown = false, auditText = '', digestTab = 'digest', timerList = [], toolData = { grants: [], catalog: [], roles: [] }, trackerData = null, dreamingOn = false;
   function showDeputy(d) {
     deputyRuns.textContent = `Marshall: ${d.runsToday}/${d.runCap} runs today${d.busy ? ' · working…' : ''} · next digest ${d.nextDigest}`;
     const n = d.waiting;
@@ -1225,7 +1225,9 @@
   async function loadDigest() {
     try {
       digestData = await (await fetch(HELPER + '/deputy/digest')).json();
-      timerList = (await (await fetch(HELPER + '/deputy/timers')).json()).timers || [];
+      const tj = await (await fetch(HELPER + '/deputy/timers')).json();
+      timerList = tj.timers || []; dreamingOn = !!tj.dreaming;
+      trackerData = await (await fetch(HELPER + '/deputy/tracker')).json();
       toolData = await (await fetch(HELPER + '/deputy/tools')).json();
     }
     catch { digestBody.innerHTML = ''; digestBody.append(el('div', 'empty', "The village helper isn't running.")); return; }
@@ -1235,6 +1237,7 @@
   function itemEl(i) {
     const li = document.createElement('li');
     const what = el('div', 'what');
+    if (i.kind === 'summary') { what.append(el('span', 'lane info', 'Weekly summary')); li.append(what, el('div', 'result', i.what)); return li; }
     what.append(el('span', `lane ${i.kind === 'action' ? i.lane : 'info'}`, i.kind === 'action' ? (i.lane === 'C' ? 'You' : 'Approve?') : i.kind === 'problem' ? 'Problem' : 'FYI'), document.createTextNode(i.what));
     if (i.kind === 'action') what.title = LANE_TIP[i.lane] || '';
     li.append(what);
@@ -1268,7 +1271,28 @@
     acts.append(no, peek); li.append(acts);
     return li;
   }
+  // the RodeoAI validation tracker: counted by the helper from the result files you drop in
+  function renderTracker() {
+    const t = trackerData && trackerData.summary;
+    if (!t) { digestBody.append(el('div', 'empty', 'Loading…')); return; }
+    digestBody.append(el('h3', '', `RodeoAI validation · day ${t.day} of ${t.goalDays} (started ${t.start})`));
+    const pct = Math.min(100, Math.round(t.day / t.goalDays * 100));
+    const bar = el('div', 'timer'); bar.append(el('span', 'text', `${'█'.repeat(Math.round(pct / 5))}${'░'.repeat(20 - Math.round(pct / 5))} ${pct}% of the 90 days`)); digestBody.append(bar);
+    const rows = [
+      ['Videos analyzed', `${t.videos} (${t.thisWeek} this week; ${t.scored} got a score)`],
+      ['Coach ratings', t.rated ? `${t.rated} · average usefulness ${t.avgUsefulness} of 5 · ${t.useful} rated 4 or 5` : 'none yet'],
+      ['App vs. coach score', t.gapCount ? `${t.scoreGap} points apart on average (${t.gapCount} compared)` : 'no coach scores yet'],
+      ['Outreach emails approved', String((trackerData.text.match(/outreach emails approved: (\d+)/) || [, '0'])[1])],
+    ];
+    for (const [k, v] of rows) { const r = el('div', 'timer'); r.append(el('span', 'when', k), el('span', 'text', v)); digestBody.append(r); }
+    digestBody.append(el('div', 'why', `Drop RodeoAI result files ("Download results" in the app) into ${trackerData.folder}. The helper reads them every 5 minutes and tells Marshall once they stop arriving.${t.skipped ? ` ${t.skipped} file(s) couldn't be read.` : ''}`));
+  }
   function renderTimers() {
+    const dream = el('div', 'timer');
+    dream.append(el('span', 'when', `Nightly dreaming: ${dreamingOn ? 'On' : 'Off'}`), el('span', 'text', 'At 3:00, if Marshall ran the day before, one run reviews his memory and PROPOSES tidy-ups in your digest. Nothing changes without your approval.'));
+    const tog = el('button', 'btn small', dreamingOn ? 'Turn off' : 'Turn on');
+    tog.onclick = async () => { try { await fetch(HELPER + '/deputy/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dreaming: !dreamingOn }) }); } catch { /* */ } loadDigest(); };
+    dream.append(tog); digestBody.append(dream);
     digestBody.append(el('h3', '', "Follow-ups Marshall set for himself, and your schedules (New York time). Each one that comes due wakes Marshall for one run."));
     if (!timerList.length) digestBody.append(el('div', 'empty', 'No timers set.'));
     for (const t of timerList) {
@@ -1329,12 +1353,13 @@
     const d = digestData;
     if (!d) return;
     const tabs = el('div', 'tabs');
-    for (const [k, label] of [['digest', 'Digest'], ['timers', `Timers (${timerList.length})`], ['tools', `Tools (${toolData.grants.length})`]]) {
+    for (const [k, label] of [['digest', 'Digest'], ['tracker', 'Tracker'], ['timers', `Timers (${timerList.length})`], ['tools', `Tools (${toolData.grants.length})`]]) {
       const b = el('button', `btn small${digestTab === k ? ' on' : ''}`, label); b.onclick = () => { digestTab = k; renderDigest(); }; tabs.append(b);
     }
     digestBody.append(tabs);
     if (digestTab === 'timers') { renderTimers(); return; }
     if (digestTab === 'tools') { renderTools(); return; }
+    if (digestTab === 'tracker') { renderTracker(); return; }
     const latest = d.digests[0];
     const handled = el('div', 'handled');
     handled.append(document.createTextNode(`Handled for you: ${latest ? latest.handled : 0}${d.status.handledSince ? ` (+${d.status.handledSince} since)` : ''} · `));

@@ -17,3 +17,5 @@ library/*
 agents/archive/
 # the old townspeople's notes, moved here by the helper (only on your computer)
 archive/**/NOTES.md
+# RodeoAI result files you drop in for the validation tracker (stay on your computer)
+rodeoai-results/

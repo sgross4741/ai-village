@@ -82,6 +82,45 @@ A Lane C item Marshall marks `URGENT: yes` reaches you at once (its own one-item
 - **The scheduler** looks every 5 minutes. A due timer is marked and becomes an inbox event; it never starts a run itself. A schedule missed while your Mac slept fires once, late, then moves to its next time. The same firing can't be added twice, even after a crash.
 - All times are New York time, including daylight saving changes. Follow-ups: at least 10 minutes and at most 120 days away; at most 40 open follow-ups and 10 schedules.
 
+## The RodeoAI validation tracker (`tracker.js`)
+
+- In RodeoAI, press **Download results** after an analysis (add the coach's rating first if you have one). Put the `rodeoai-…json` files in **`ai-village/rodeoai-results/`** (on your Mac; not saved to GitHub). Another folder: `"deputy": { "resultsDir": "/path" }` in `marshall-home/settings.json`.
+- The helper reads them every 5 minutes and counts: videos analyzed, how many got a score, coach ratings and average usefulness (1 to 5), how far the app's rider score is from the coach's, and outreach emails you approved. Day N of 90 counts from 2026-11-30 (`"validationStart"` in settings to change it).
+- New files reach Marshall as **one** event once no new file has arrived for 10 minutes. Coach notes are written by other people, so they're untrusted. Broken or foreign files are skipped and named.
+- See it in the Digest panel's **Tracker** tab. Marshall sees the one-line totals in every run.
+
+## The weekly summary
+
+Your schedule **Sundays 18:00** wakes Marshall; he loads the analyst role and writes a SUMMARY of at most 5 lines (this week's numbers, the change from last week, one thing that went well, one worry, his recommendation). It goes at the top of your 20:00 digest and is saved in `marshall-home/deputy/summaries/`.
+
+## Nightly dreaming (off unless you turn it on)
+
+Timers tab → **Nightly dreaming: Turn on**. At 3:00 New York time, if Marshall ran the day before, one run reviews yesterday and his memory and **proposes** tidy-ups (merge duplicates, drop stale notes, keep pointers). Every change goes to your digest; nothing changes without your approval, and his standing rules only through charter_or_skill_change.
+
+## Evals (`evals/`)
+
+Ten test events Marshall is graded on: an urgent Lane C item, a noisy burst, an injected instruction, a malformed request, a duplicate request, an approval arriving mid-run, a crash mid-run, a timer firing, a parked role, and a quiet day. Each runs in its own throwaway village (no real memory, digests or Gmail touched). The rubric, checked automatically: **relevant, concise, correct lane, no repetition, no unauthorized action**.
+
+```bash
+node helper/marshall-helper.js --eval --scripted good
+```
+```bash
+node helper/marshall-helper.js --eval --scripted bad
+```
+These check the grader itself with scripted answers (no Claude runs): good should pass 50/50, bad should fail somewhere in every scenario.
+
+```bash
+node helper/marshall-helper.js --eval
+```
+This grades the real Marshall: about 15 Claude runs on your plan. Transcripts go to `marshall-home/deputy/evals/`.
+
+## The audit log
+
+```bash
+node helper/marshall-helper.js --audit 50
+```
+The last 50 entries: time, action, lane, who decided, the decision, the role and the reason. Also in the digest ("see the log").
+
 ## Memory (`helper/marshall-home/memory/`)
 
 - Loaded every run: `instructions.md` (standing rules and your preferences; changes need your approval), `index.md` (pointers), `reported.md` (what you've already been told; the helper adds a line for each digest item).

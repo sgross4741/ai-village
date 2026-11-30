@@ -1968,6 +1968,7 @@ const deputy = require('./deputy/deputy').create({
   notify: (text) => macNotify({ kind: 'digest', text }),
   gmailDraft: gmailDraftForDeputy,
   servers: { gmail: GMAIL_SERVER },
+  resultsDir: (settings().deputy || {}).resultsDir || path.join(HERE, '..', 'rodeoai-results'),
   settings,
 });
 // the old townspeople's notes (only on this computer) move to archive/ with their charters
@@ -2094,7 +2095,13 @@ const server = http.createServer(async (req, res) => {
       catch (e) { return send(400, { error: e.message }); }
     }
     if (req.method === 'POST' && url.pathname === '/deputy/digest-now') return send(200, { digest: deputy.digestNow('on request') });
-    if (req.method === 'GET' && url.pathname === '/deputy/timers') return send(200, { timers: deputy.timers.list() });
+    if (req.method === 'GET' && url.pathname === '/deputy/timers') return send(200, { timers: deputy.timers.list(), dreaming: deputy.status().dreaming });
+    if (req.method === 'GET' && url.pathname === '/deputy/tracker') return send(200, { summary: deputy.tracker.summary(), text: deputy.tracker.summaryText({ outreach: deputy.outreachApproved() }), folder: deputy.tracker.folder });
+    if (req.method === 'POST' && url.pathname === '/deputy/settings') {
+      const j = await readBody(req, 1000);
+      if (typeof j.dreaming !== 'boolean') return send(400, { error: 'Nothing to change.' });
+      return send(200, { dreaming: deputy.setDreaming(j.dreaming) });
+    }
     if (req.method === 'GET' && url.pathname === '/deputy/tools') return send(200, { grants: deputy.tools.list(), catalog: Object.entries(deputy.tools.CATALOG).map(([key, c]) => ({ key, label: c.label, what: c.what, needsHosts: !!c.needsHosts })), roles: ['deputy', ...deputy.roles.roles()] });
     if (req.method === 'POST' && url.pathname === '/deputy/tools') {
       const j = await readBody(req, 4000);
@@ -2374,6 +2381,12 @@ async function checkSafety() {
 
 if (process.argv.includes('--check-safety')) {
   checkSafety();
+} else if (process.argv.includes('--audit')) {
+  // the audit log, newest last: node helper/marshall-helper.js --audit [how many]
+  const n = Number(process.argv[process.argv.indexOf('--audit') + 1]) || 50;
+  for (const a of deputy.audit(n)) console.log(`${a.time.replace('T', ' ').slice(0, 16)}  ${(a.action || '').padEnd(28)} ${a.lane ? 'Lane ' + a.lane : '      '}  ${(a.decided_by || '').padEnd(8)} ${a.decision}${a.role && a.role !== 'deputy' ? ` [${a.role}]` : ''}${a.reason ? `  · ${a.reason}` : ''}`);
+} else if (process.argv.includes('--eval')) {
+  require('./deputy/evals/run').main({ ask, argv: process.argv, home: HOME }).catch(e => { console.error(e); process.exitCode = 1; });
 } else if (process.argv.includes('--check')) {
   check();
 } else {

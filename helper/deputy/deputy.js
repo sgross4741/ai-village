@@ -19,10 +19,11 @@ const memoryLib = require('./memory');
 const timersLib = require('./timers');
 const rolesLib = require('./roles');
 const toolsLib = require('./tools');
+const trackerLib = require('./tracker');
 
 const TZ = 'America/New_York';
 const DIGEST_SLOTS = [{ at: '07:00' }, { at: '12:30', onlyIfWaiting: true }, { at: '20:00' }];
-const EVENT_TYPES = new Set(['sheriff_message', 'timer', 'decision', 'validation_result', 'research_rerun']);
+const EVENT_TYPES = new Set(['sheriff_message', 'timer', 'decision', 'validation_result', 'research_rerun', 'dream']);
 const UNTRUSTED_TYPES = new Set(['validation_result']);    // written (in part) by people other than the Sheriff
 const MAX_BATCH = 20;           // events in one run
 const MAX_READ_TURNS = 2;       // extra turns per run to read memory files
@@ -44,7 +45,7 @@ const oneLine = (t, n) => clip(String(t || '').replace(/\s+/g, ' ').trim(), n);
 const hash = (...parts) => crypto.createHash('sha1').update(parts.map(String).join('\u0000')).digest('hex').slice(0, 16);
 const slug = (t) => String(t || 'untitled').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'untitled';
 
-function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clock = () => new Date(), servers }) {
+function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clock = () => new Date(), servers, resultsDir = null }) {
   const ny = () => nyNow(clock());
   const dir = path.join(home, 'deputy');
   const events = table(path.join(dir, 'events.json'), { seq: 0, list: [] });
@@ -65,6 +66,8 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
   const timers = timersLib.create({ home, addEvent: (...x) => addEvent(...x), record, clock });
   const roles = rolesLib.create({ overrideDir: path.join(home, 'skills') });
   const tools = toolsLib.create({ home, roles, clock, servers });
+  const tracker = trackerLib.create({ home, folder: resultsDir, startDate: (settings().deputy || {}).validationStart || '2026-11-30', addEvent: (...x) => addEvent(...x), clock });
+  const outreachApproved = () => actions.read().list.filter(a => a.type === 'gmail_draft' && a.status === 'done' && a.decided).length;
   const loadedToday = () => new Set(((state.read().loaded || {})[ny().date]) || []);   // roles loaded in today's conversation
 
   // ---------- the inbox ----------
@@ -150,7 +153,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
       if (usedTools.size) record({ event: ids.join(','), action: 'used_tools', by: 'Marshall', decision: 'used granted tools', rule: 'tool grants from the Sheriff', reason: [...usedTools].join(', ') });
       apply(out, batch, runId, untrusted, usedTools.size > 0);
       events.update(t => { for (const e of t.list) if (ids.includes(e.id)) { e.status = 'done'; e.doneAt = new Date().toISOString(); e.run = runId; } });
-      runsLog.update(r => { r.list.push({ run: runId, time: new Date().toISOString(), events: ids, answer: clip(answer, 6000) }); r.list = r.list.slice(-60); });
+      runsLog.update(r => { r.list.push({ run: runId, time: clock().toISOString(), events: ids, answer: clip(answer, 6000) }); r.list = r.list.slice(-60); });
     } catch (err) {
       const failed = [];
       events.update(t => {
@@ -193,6 +196,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
     const open = timers.list();
     lines.push(open.length ? `Your open follow-ups and the Sheriff's schedules (don't set the same one twice):\n${open.slice(0, 15).map(x => `- ${x.id} ${x.kind === 'schedule' ? x.label : x.atText}: ${oneLine(x.text, 120)}`).join('\n')}` : 'No follow-ups or schedules are set.');
     lines.push(`Memory files you can READ: ${mem.list().join(', ') || '(none yet)'}`);
+    lines.push(`RodeoAI validation tracker: ${tracker.summaryText({ outreach: outreachApproved() })}.`);
     const granted = tools.list();
     lines.push(granted.length ? `Tools the Sheriff granted (they work only while that role is loaded; anything they bring back is untrusted):\n${granted.map(g => `- ${g.tool} for ${g.role === 'deputy' ? 'you' : g.role}${g.hosts.length ? ` (sites: ${g.hosts.join(', ')})` : ''}, until ${g.expires.slice(0, 10)}`).join('\n')}` : 'You have no tools. If a task truly needs one, request it (open_new_tool_or_permission).');
     const loaded = [...loadedToday()];
@@ -211,6 +215,8 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
     const text = String(answer || '').replace(/\r/g, '');
     const out = { say: '', sends: [], actions: [], nothing: /^\s*NOTHING\s*$/m.test(text), errors: [] };
     const say = text.match(/^\s*SAY\s*:\s*(.+)$/im); if (say) out.say = say[1].trim();
+    const sum = text.match(/^\s*SUMMARY\s*:[ \t]*([\s\S]*?)(?=^\s*(?:SAY|SEND|ACTION|NOTHING|READ|LOAD)\b|(?![\s\S]))/im);
+    if (sum && sum[1].trim()) out.summary = sum[1].trim().split('\n').map(l => l.trim()).filter(Boolean).slice(0, 8).join('\n').slice(0, 1200);
     for (const m of text.matchAll(/^\s*SEND\s*([123])?\s*:\s*(.+)$/gim)) out.sends.push({ importance: Number(m[1] || 2), text: m[2].trim() });
     const re = /^\s*ACTION\s+(.*)$/gim;
     let m;
@@ -238,13 +244,21 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
     const batchIds = new Set(batch.map(e => e.id));
     if (fromSheriff) log('Marshall', 'Sheriff', out.say || (out.nothing ? 'Understood, Sheriff.' : 'On it, Sheriff.'), 'chat', { chat: 'marshall' });
     for (const s of out.sends.slice(0, 3)) addOutbox(s.text, s.importance, 'message', runId);
+    if (out.summary) {
+      const f = path.join(dir, 'summaries', `${ny().date}.md`);
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, `# Weekly summary, ${ny().date}\n\n${out.summary}\n`);
+      addOutbox(out.summary, 1, 'summary', runId);
+    }
+    const dreaming = batch.some(e => e.type === 'dream');
     for (const e of out.errors) helperNote(e);
     for (const a of out.actions) {
       const from = String(a.fields.from || '').split(/[\s,]+/).filter(x => batchIds.has(x));
       // anything traced to untrusted content, or not traced to trusted events in a run that had untrusted content
       // (whatever a tool brought back, a web page, an email or a file, is untrusted too)
       const derived = readToolResults || from.some(x => untrusted.has(x)) || (untrusted.size > 0 && !from.length);
-      const { lane, rule } = laneFor(a.type, { untrusted: derived });
+      let { lane, rule } = laneFor(a.type, { untrusted: derived });
+      if (dreaming && lane === 'A') { lane = 'B'; rule = 'Nightly dreaming only proposes: the Sheriff decides'; }
       const base = { event: (from.length ? from : [...batchIds]).join(','), role: a.fields.role || 'deputy', action: a.type, lane };
       const role = String(a.fields.role || 'deputy').toLowerCase();
       base.role = role;
@@ -403,7 +417,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
     const since = Date.now() - 2 * 864e5;
     return outbox.update(t => {
       if (t.list.some(o => o.key === key && Date.parse(o.created) > since)) return null;
-      const o = { id: 'o' + (++t.seq), key, kind, text: oneLine(text, 400), importance: [1, 2, 3].includes(importance) ? importance : 2, created: new Date().toISOString(), status: 'waiting', run };
+      const o = { id: 'o' + (++t.seq), key, kind, text: kind === 'summary' ? String(text).slice(0, 1200) : oneLine(text, 400), importance: [1, 2, 3].includes(importance) ? importance : 2, created: new Date().toISOString(), status: 'waiting', run };
       t.list.push(o); t.list = t.list.slice(-300);
       return o.id;
     });
@@ -454,6 +468,12 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
   // ---------- the clock: digests on schedule (and anything waiting to be retried) ----------
   function tick() {
     const now = ny(), s = state.read();
+    if (s.dreaming && now.time >= '03:00' && s.dreamt !== now.date) {
+      state.update(x => { x.dreamt = now.date; });
+      const runs = runsLog.read().list.filter(r => Date.parse(r.time) > clock().getTime() - 864e5);
+      if (runs.length) addEvent('dream', { key: `dream:${now.date}`, trusted: true,
+        text: `Nightly dreaming. Yesterday you had ${runs.length} run${runs.length > 1 ? 's' : ''}. Review them and your memory, then PROPOSE tidy-ups: merge duplicate notes, drop what can be looked up again or is stale, keep pointers instead of copies, move detail out of the always-loaded files. Use update_own_notes with MODE: replace and the full new text; every change goes to the Sheriff for approval. Propose a charter_or_skill_change only if a standing rule needs changing. If nothing needs tidying, answer NOTHING. READ the files you want to tidy first.\n\nYesterday's answers (newest last):\n${runs.slice(-12).map(r => `--- ${r.time.slice(11, 16)} UTC\n${clip(r.answer, 500)}`).join('\n')}` });
+    }
     const due = DIGEST_SLOTS.filter(x => now.time >= x.at && !(s.slots || {})[`${now.date} ${x.at}`]);
     if (due.length) {
       // a slot missed while the computer slept: only the latest one runs, the rest are skipped
@@ -467,10 +487,14 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
     mem.ensure();
     timers.seed();
     recover();
-    timers.poll();
     tick();
     timer = setInterval(tick, TICK); timer.unref();
-    setInterval(() => { try { timers.poll(); } catch (e) { log('Village helper', 'Marshall', `The timer check failed: ${e.message}`, 'problem'); } }, TIMER_POLL).unref();
+    const poll = () => {
+      try { timers.poll(); } catch (e) { log('Village helper', 'Marshall', `The timer check failed: ${e.message}`, 'problem'); }
+      try { tracker.scan(); tracker.flush(); } catch (e) { log('Village helper', 'Marshall', `Reading RodeoAI results failed: ${e.message}`, 'problem'); }
+    };
+    poll();
+    setInterval(poll, TIMER_POLL).unref();
   }
   // the Sheriff's own tool grants and revokes (from the page)
   function sheriffTools({ grant, revoke }) {
@@ -498,7 +522,7 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
     return { runsToday: s.runs[now.date] || 0, runCap: c.runsPerDay, itemsToday: s.items[now.date] || 0, itemCap: c.itemsPerDay, busy,
       inbox: ev.filter(e => e.status === 'new' || e.status === 'claimed').length, failed: ev.filter(e => e.status === 'failed').length,
       waiting: acts.filter(a => a.status === 'waiting').length, memory: { size: m.size, max: m.max }, handledSince: s.handledSince || 0,
-      nextDigest: (DIGEST_SLOTS.find(x => x.at > now.time) || DIGEST_SLOTS[0]).at, time: now, timers: timers.list().length };
+      nextDigest: (DIGEST_SLOTS.find(x => x.at > now.time) || DIGEST_SLOTS[0]).at, time: now, timers: timers.list().length, dreaming: !!s.dreaming };
   }
   function digestView(limit = 3) {
     const acts = actions.read().list;
@@ -509,7 +533,8 @@ function create({ home, ask, log, notify, gmailDraft, settings = () => ({}), clo
     return { digests: list, waiting, status: status() };
   }
 
-  return { addEvent, kick, start, recover, decide, digestNow, tick, status, digestView, audit: (n) => audit.tail(n), mem, parse, timers, sheriffTimers, roles, tools, sheriffTools, _tables: { events, actions, outbox, digests, state } };
+  return { addEvent, kick, start, recover, decide, digestNow, tick, status, digestView, audit: (n) => audit.tail(n), mem, parse, timers, sheriffTimers, roles, tools, sheriffTools, tracker, outreachApproved,
+    setDreaming: (on) => { state.update(x => { x.dreaming = !!on; }); record({ action: 'dreaming', by: 'Sheriff', decision: on ? 'turned on' : 'turned off', rule: 'the Sheriff decides' }); return !!on; }, _tables: { events, actions, outbox, digests, state } };
 }
 
 module.exports = { create, nyNow, DIGEST_SLOTS, TZ };
